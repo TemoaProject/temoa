@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, cast
 from pyomo.core import Param, Set
 from pyomo.dataportal import DataPortal
 
-from temoa._internal.table_data_puller import check_annual_time_slice_name
+from temoa._internal.table_data_puller import check_reserved_names
 from temoa.core.model import TemoaModel
 from temoa.core.modes import TemoaMode
 from temoa.data_io.component_manifest import build_manifest
@@ -279,7 +279,17 @@ class HybridLoader:
                         logger.warning(msg, ignored_count, item.component.name)
                 self._load_component_data(data, item.component, filtered_data)
 
-        check_annual_time_slice_name(
+        check_reserved_names(
+            {
+                commodity
+                for component in (
+                    model.commodity_physical,
+                    model.commodity_demand,
+                    model.commodity_waste,
+                    model.commodity_emissions,
+                )
+                for commodity in cast('list[str]', data.get(component.name, []))
+            },
             [
                 *cast('list[str]', data.get(model.time_season.name, [])),
                 *cast('list[str]', data.get(model.time_of_day.name, [])),
