@@ -119,9 +119,6 @@ class MooSequencer:
         if config.save_lp_file:
             logger.warning('Saving LP file is disabled during MOO runs.')
             config.save_lp_file = False
-        if config.save_duals:
-            logger.warning('Saving duals is disabled during MOO runs.')
-            config.save_duals = False
         if config.save_excel:
             logger.warning('Saving excel is disabled during MOO runs.')
             config.save_excel = False
@@ -173,6 +170,7 @@ class MooSequencer:
         self.writer = TableWriter(self.config)
         self.writer.clear_scenario()
         self.solve_count = 0
+        self._keep_duals: bool | None = None
 
     def _objective_label(self, raw: object) -> str:
         label = str(raw).strip()
@@ -283,6 +281,22 @@ class MooSequencer:
         self.f2_range = f2_highest - f2_lowest
         return caps
 
+    def keep_duals(self, instance: TemoaModel) -> bool:
+        """
+        Whether the solutions keep the dual suffix: only with save_duals, and not for mixed-integer
+        models, for which some solvers (e.g. appsi_highs) fail when asked for duals
+        """
+        if self._keep_duals is None:
+            integer = any(
+                not var.is_continuous() for var in instance.component_data_objects(pyo.Var)
+            )
+            self._keep_duals = self.config.save_duals and not integer
+            if self.config.save_duals and integer:
+                logger.warning(
+                    'The MOO model has integer variables: the solutions are written without duals.'
+                )
+        return self._keep_duals
+
     def point_instance(self, instance: TemoaModel, iteration: int, cap: float) -> TemoaModel:
         """A copy of the instance that computes the Pareto optimal solution at a cap on f2"""
         model: Any = instance
@@ -299,7 +313,7 @@ class MooSequencer:
         finally:
             instance.del_component(model.moo_f2_cap)
             instance.del_component(model.moo_objective)
-        if point.component('dual') is not None:
+        if not self.keep_duals(instance) and point.component('dual') is not None:
             point.del_component('dual')
         point.name = f'{self.config.scenario}-{iteration}'
         return point
@@ -453,6 +467,8 @@ class MooSequencer:
             cap,
             ', '.join(f'{name}: {val:0.6g}' for name, val in values),
         )
+        if self._keep_duals and not result.results.duals:
+            logger.warning('The solver returned no duals for MOO solution %d.', iteration)
         self.writer.write_polled_results(result.results, iteration=iteration)
         self.writer._insert_objective_results(values, iteration=iteration)
 
