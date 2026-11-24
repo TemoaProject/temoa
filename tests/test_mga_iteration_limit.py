@@ -34,14 +34,16 @@ iteration_limit = {iteration_limit}
 time_limit_hrs = 1
 axis = "tech_category_activity"
 weighting = "hull_expansion"
+num_workers = {num_workers}
 """
 
 
 @pytest.mark.parametrize(
-    ('iteration_limit', 'save_storage_levels'), [(0, False), (1, True), (4, False)]
+    ('iteration_limit', 'save_storage_levels', 'num_workers'),
+    [(0, False, 2), (1, True, 6), (4, False, 1), (4, False, 6)],
 )
 def test_mga_iteration_limit_is_exact(
-    iteration_limit: int, save_storage_levels: bool, tmp_path: Path
+    iteration_limit: int, save_storage_levels: bool, num_workers: int, tmp_path: Path
 ) -> None:
     db = tmp_path / 'utopia_mga_limit.sqlite'
     shutil.copy(UTOPIA_DB, db)
@@ -51,6 +53,7 @@ def test_mga_iteration_limit_is_exact(
             db=db.as_posix(),
             iteration_limit=iteration_limit,
             save_storage_levels=str(save_storage_levels).lower(),
+            num_workers=num_workers,
         )
     )
 
