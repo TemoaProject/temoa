@@ -99,6 +99,15 @@ save_duals = false
 # save storage levels by time slice (may be a large amount of data)
 save_storage_levels = true
 
+# flows by time slice in output_flow_in, output_flow_out and output_curtailment (may be a large
+# amount of data). Every flow is always written once a year to output_flow_in_annual,
+# output_flow_out_annual and output_curtailment_annual.
+#   "none": no flows by time slice
+#   "non_annual": the flows that vary by time slice
+#   "all": also annual technologies' flows, construction inputs and end-of-life outputs, spread
+#          over the time slices
+time_slice_flows = "none"
+
 # save a copy of the pyomo-generated lp file(s) to the outputs folder (maybe a large file(s)!)
 save_lp_file = false
 
