@@ -114,11 +114,11 @@ def test_startup_outputs(runs: dict[str, tuple[TemoaModel, Path]], representatio
             "SELECT SUM(emission) FROM output_emission WHERE tech = 'gen' AND emis_comm = 'co2'"
         ).fetchone()[0]
         startup_input = con.execute(
-            'SELECT SUM(flow) FROM output_flow_in '
+            'SELECT SUM(flow) FROM output_flow_in_annual '
             "WHERE tech = 'gen' AND input_comm = 'fuel' AND output_comm IS NULL"
         ).fetchone()[0]
         fuel_supplied = con.execute(
-            "SELECT SUM(flow) FROM output_flow_out WHERE tech = 'imp_fuel'"
+            "SELECT SUM(flow) FROM output_flow_out_annual WHERE tech = 'imp_fuel'"
         ).fetchone()[0]
         summed_costs = con.execute(
             'SELECT SUM(d_invest + d_fixed + d_var + d_emiss) FROM output_cost'
