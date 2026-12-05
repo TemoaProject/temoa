@@ -7,16 +7,17 @@ analytic approach to MGA.  MGA uses multi-processing to iteratively explore near
 
 - The processing of results is left to the modeler and the results from runs are tagged iteratively in the Output
 tables in the database.
-- Running MGA analysis also adds an additional `output_flow_out_summary` table which
-summarizes flows at the period level (summarizing time of day and season) to manage the size of the output for
-larger models
+- Capacities, costs, emissions and flows are written for the base solve (iteration 0) and for every iteration.
+- Flows are written to the regular `output_flow_in`, `output_flow_out` and `output_curtailment` tables with the
+time indexing set by the top-level `flows_indexing` option, as in any other run.  Set it to `"annual"` to manage the
+size of the output for larger models.
 
 #### Setup
 
 - The Config file options
   - cost_epsilon:  The proportion to relax the minimal cost by to enable exploration
-  - iteration_limit:  The max iterations to run.  Note:  Currently the process will run until either the
-    iteration limit OR time limit is reached.  If using hull expansion as the weighting scheme (default), realize
+  - iteration_limit:  The number of alternative solutions to generate, in addition to the base solve.  The
+    process runs until exactly this many alternatives are recorded OR the time limit is reached OR no new search direction is left, which can happen with few categories, when new solutions stop expanding the hull.  If using hull expansion as the weighting scheme (default), realize
     that "the magic" of that doesn't start until the hull is built which takes 2x |categories| solves to produce.
   - time_limit_hrs:  Self explanatory.  A backstop for long runs
   - axis:  The type of manager to use.  Only `tech_category_activity` is currently implemented
