@@ -24,6 +24,8 @@ Temoa Project Documentation
    :caption: Advanced Topics
 
    mga
+   moo
+   mgpa
    monte_carlo
    myopic
    stochastics
