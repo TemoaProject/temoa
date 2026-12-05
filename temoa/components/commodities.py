@@ -527,10 +527,15 @@ def commodity_balance_constraint(
         c,
     )
 
+    # Written as produced - consumed, so that the constraint is always stored in that direction
+    # and its dual is the commodity's price. With `produced == consumed`, Python calls
+    # `consumed.__eq__` first when consumed's expression type is a subclass of produced's (for
+    # example a LinearExpression against a general SumExpression, which two annual makers in the
+    # segment_fraction term give), and the constraint is stored as consumed - produced.
     if c in model.commodity_waste:
-        expr = produced >= consumed
+        expr = produced - consumed >= 0
     else:
-        expr = produced == consumed
+        expr = produced - consumed == 0
 
     return expr
 
@@ -678,10 +683,11 @@ def annual_commodity_balance_constraint(
         c,
     )
 
+    # Written as produced - consumed for the reason given in commodity_balance_constraint.
     if c in model.commodity_waste:
-        expr = produced >= consumed
+        expr = produced - consumed >= 0
     else:
-        expr = produced == consumed
+        expr = produced - consumed == 0
 
     return expr
 
