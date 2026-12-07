@@ -172,9 +172,10 @@ successful run completion.
 
 :code:`output_flow_in_annual`, :code:`output_flow_out_annual` and
 :code:`output_curtailment_annual` hold each flow summed over the time slices of its period.
-They are written in every run; read them for yearly totals. A total smaller than
-:code:`output_threshold_activity` in the configuration file (0.001 by default) is not written,
-so a missing row means the total was below that threshold, which is not always zero.
+They are written in every run; read them for yearly totals. Flows by time slice smaller than
+:code:`output_threshold_activity` in the configuration file (0.001 by default) are left out
+before the yearly sum, and yearly totals smaller than it are not written. So a missing row does
+not always mean no flow.
 :code:`output_flow_in`, :code:`output_flow_out` and :code:`output_curtailment` hold flows by
 time slice, as the :code:`time_slice_flows` setting in the configuration file asks:
 
