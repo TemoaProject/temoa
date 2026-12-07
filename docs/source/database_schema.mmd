@@ -459,6 +459,18 @@ output_curtailment {
    REAL curtailment
    TEXT sector
 }
+output_curtailment_annual {
+ TEXT input_comm PK
+   TEXT output_comm PK
+   INTEGER period PK
+   TEXT region PK
+   TEXT scenario PK
+   TEXT tech PK
+   INTEGER vintage PK
+   REAL curtailment
+   TEXT sector
+   TEXT units
+}
 output_dual_variable {
  TEXT constraint_name PK
    TEXT scenario PK
@@ -500,7 +512,7 @@ output_flow_out {
    REAL flow
    TEXT sector
 }
-output_flow_out_summary {
+output_flow_in_annual {
  TEXT input_comm PK
    TEXT output_comm PK
    INTEGER period PK
@@ -510,6 +522,19 @@ output_flow_out_summary {
    INTEGER vintage PK
    REAL flow
    TEXT sector
+   TEXT units
+}
+output_flow_out_annual {
+ TEXT input_comm PK
+   TEXT output_comm PK
+   INTEGER period PK
+   TEXT region PK
+   TEXT scenario PK
+   TEXT tech PK
+   INTEGER vintage PK
+   REAL flow
+   TEXT sector
+   TEXT units
 }
 output_net_capacity {
  INTEGER period PK
@@ -791,7 +816,15 @@ time_period one or zero--0+ output_flow_out : has
 season_label one or zero--0+ output_flow_out : has
 time_of_day one or zero--0+ output_flow_out : has
 commodity one or zero--0+ output_flow_out : has
-technology 1--0+ output_flow_out_summary : has
+time_period one or zero--0+ output_curtailment_annual : has
+commodity one or zero--0+ output_curtailment_annual : has
+technology one or zero--0+ output_curtailment_annual : has
+time_period one or zero--0+ output_flow_in_annual : has
+commodity one or zero--0+ output_flow_in_annual : has
+technology one or zero--0+ output_flow_in_annual : has
+time_period one or zero--0+ output_flow_out_annual : has
+commodity one or zero--0+ output_flow_out_annual : has
+technology one or zero--0+ output_flow_out_annual : has
 technology one or zero--0+ output_net_capacity : has
 time_period one or zero--0+ output_net_capacity : has
 sector_label one or zero--0+ output_net_capacity : has

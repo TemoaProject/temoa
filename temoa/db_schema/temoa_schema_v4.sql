@@ -988,7 +988,30 @@ CREATE TABLE IF NOT EXISTS myopic_efficiency
 -- for efficient searching by rtv:
 CREATE INDEX IF NOT EXISTS region_tech_vintage ON myopic_efficiency (region, tech, vintage);
 
-CREATE TABLE IF NOT EXISTS output_flow_out_summary
+-- The annual flow tables: each flow summed over the time slices of its period, written for
+-- every flow in every run. output_flow_in, output_flow_out and output_curtailment hold flows by
+-- time slice, as the time_slice_flows setting asks.
+CREATE TABLE IF NOT EXISTS output_curtailment_annual
+(
+    scenario    TEXT,
+    region      TEXT,
+    sector      TEXT,
+    period      INTEGER
+        REFERENCES time_period (period),
+    input_comm  TEXT
+        REFERENCES commodity (name),
+    tech        TEXT
+        REFERENCES technology (tech),
+    vintage     INTEGER
+        REFERENCES time_period (period),
+    output_comm TEXT
+        REFERENCES commodity (name),
+    curtailment REAL,
+    units       TEXT,
+    PRIMARY KEY (region, scenario, period, input_comm, tech, vintage, output_comm)
+);
+
+CREATE TABLE IF NOT EXISTS output_flow_in_annual
 (
     scenario    TEXT,
     region      TEXT,
@@ -1005,7 +1028,29 @@ CREATE TABLE IF NOT EXISTS output_flow_out_summary
     output_comm TEXT
         REFERENCES commodity (name),
     flow        REAL,
-    PRIMARY KEY (scenario, region, period, input_comm, tech, vintage, output_comm)
+    units       TEXT,
+    PRIMARY KEY (region, scenario, period, input_comm, tech, vintage, output_comm)
+);
+
+CREATE TABLE IF NOT EXISTS output_flow_out_annual
+(
+    scenario    TEXT,
+    region      TEXT,
+    sector      TEXT
+        REFERENCES sector_label (sector),
+    period      INTEGER
+        REFERENCES time_period (period),
+    input_comm  TEXT
+        REFERENCES commodity (name),
+    tech        TEXT
+        REFERENCES technology (tech),
+    vintage     INTEGER
+        REFERENCES time_period (period),
+    output_comm TEXT
+        REFERENCES commodity (name),
+    flow        REAL,
+    units       TEXT,
+    PRIMARY KEY (region, scenario, period, input_comm, tech, vintage, output_comm)
 );
 
 COMMIT;
