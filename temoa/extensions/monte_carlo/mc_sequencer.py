@@ -119,7 +119,6 @@ class MCSequencer:
         # 0. Set up database for scenario
         self.writer.clear_scenario()
         self.writer.make_mc_tweaks_table()  # add the output table for tweaks, if not exists
-        self.writer.make_summary_flow_table()  # add the summary flow table, if not exists
 
         # 1. Load data
         import contextlib

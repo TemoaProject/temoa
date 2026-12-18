@@ -89,6 +89,9 @@ class ScenarioConfig:
     save_storage_levels: bool
     """Whether to save storage level information."""
 
+    time_slice_flows: str
+    """Which flows to save by time slice: 'none', 'non_annual' or 'all'."""
+
 
 @dataclass(slots=True)
 class SolverConfig:
@@ -129,6 +132,9 @@ class OutputConfig:
 
     save_storage_levels: bool
     """Whether to save storage level information."""
+
+    time_slice_flows: str
+    """Which flows to save by time slice: 'none', 'non_annual' or 'all'."""
 
     save_lp_file: bool
     """Whether to save the LP file."""

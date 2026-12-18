@@ -161,34 +161,34 @@ def test_units_propagated_to_output_flow_tables(solved_db_with_units: Path) -> N
     import contextlib
 
     with contextlib.closing(sqlite3.connect(solved_db_with_units)) as conn:
-        # Check output_flow_out
+        # Check output_flow_out_annual
         row = conn.execute(
             'SELECT COUNT(*), SUM(CASE WHEN units IS NOT NULL THEN 1 ELSE 0 END)'
-            ' FROM output_flow_out'
+            ' FROM output_flow_out_annual'
         ).fetchone()
         total, with_units = row
         assert total > 0
-        assert with_units > 0, 'No units populated in output_flow_out'
+        assert with_units > 0, 'No units populated in output_flow_out_annual'
         sample = conn.execute(
-            'SELECT output_comm, units FROM output_flow_out WHERE units IS NOT NULL LIMIT 1'
+            'SELECT output_comm, units FROM output_flow_out_annual WHERE units IS NOT NULL LIMIT 1'
         ).fetchone()
         assert sample is not None
 
-        # Check output_curtailment (same logic)
+        # Check output_curtailment_annual (same logic)
         row = conn.execute(
             'SELECT COUNT(*), SUM(CASE WHEN units IS NOT NULL THEN 1 ELSE 0 END)'
-            ' FROM output_curtailment'
+            ' FROM output_curtailment_annual'
         ).fetchone()
         if row[0] > 0:
-            assert row[1] > 0, 'No units populated in output_curtailment'
+            assert row[1] > 0, 'No units populated in output_curtailment_annual'
 
-        # Check output_flow_in
+        # Check output_flow_in_annual
         row = conn.execute(
             'SELECT COUNT(*), SUM(CASE WHEN units IS NOT NULL THEN 1 ELSE 0 END)'
-            ' FROM output_flow_in'
+            ' FROM output_flow_in_annual'
         ).fetchone()
         if row[0] > 0:
-            assert row[1] > 0, 'No units populated in output_flow_in'
+            assert row[1] > 0, 'No units populated in output_flow_in_annual'
 
 
 def test_units_propagated_to_capacity_tables(solved_db_with_units: Path) -> None:
