@@ -15,7 +15,7 @@ scenario = "zulu"
 # Scenario Mode (Mandatory)
 # See documentation for explanations.  A standard single run is "perfect_foresight"
 # mode must be one of (case-insensitive):
-#     [perfect_foresight, MGA, myopic, method_of_morris, build_only, check, monte_carlo]
+#     [perfect_foresight, MGA, MOO, MGPA, myopic, method_of_morris, build_only, check, monte_carlo]
 scenario_mode = "perfect_foresight"
 
 # Optional extensions list
@@ -112,6 +112,13 @@ output_threshold_activity = 0.001
 output_threshold_emission = 0.001
 output_threshold_cost = 0.01
 
+# time indexing of the flow results (output_flow_in, output_flow_out and output_curtailment)
+#   "default": annual technologies, construction inputs and end of life outputs once a year,
+#              all other flows per time slice
+#   "annual": every flow once a year
+#   "time_sliced": every flow per time slice
+flows_indexing = "default"
+
 # ------------------------------------
 #          MODEL PARAMETERS
 #  these are specific to each model
@@ -188,10 +195,14 @@ cache_size = -512000
 [MGA]
 # see notes on these in the extensions/modeling_to_generate_alternatives folder readme.txt
 cost_epsilon = 0.03    # proportional relaxation on optimal cost (ex: 0.05 = bound at 105% of original optimal cost)
-iteration_limit = 55   # max iterations to perform
+iteration_limit = 55   # alternatives to record
 time_limit_hrs = 1     # max time
-axis = "tech_category_activity"   # use the tech activity Manager to control exploration based on categories in Tech
+axis = "tech_category_activity"   # tech_category_activity, tech_category_capacity or tech_category_emission
+# axis_emission_commodities = ['co2']   # required for tech_category_emission
 weighting = "hull_expansion"  # use a convex hull expansion algorithm to weight exploration
+hull_max_dimension = 8                  # most categories in one hull; more are split into groups of hulls
+num_workers = 4                         # parallel solves of the alternatives (fallback: MGA_solver_options.toml)
+solver_options = { threads = 4 }
 
 [myopic]
 view_depth = 2   # number of periods seen/analyzed per iteration
@@ -221,6 +232,41 @@ cost_epsilon = 0.05
 emission_labels = ['co2', 'nox']
 capacity_labels = ['TXD', 'TXG']
 activity_labels = []
+
+[MOO]
+f1 = "cost"                             # minimized objective (cost, emission, construction_input or custom)
+f2 = "emission"                         # capped objective (cost, emission, construction_input or custom)
+ncaps = 11                              # number of Pareto optimal solutions
+c = 0.0001                              # slack variable weight
+emission_commodities = []               # empty = all
+construction_input_commodities = []     # empty = all
+num_workers = 4                         # parallel solves of the Pareto optimal solutions (fallback: MOO_solver_options.toml)
+solver_options = { threads = 4 }
+
+[MGPA]
+# Pareto front
+f1 = "cost"                             # minimized objective (cost, emission, construction_input or custom)
+f2 = "emission"                         # capped objective (cost, emission, construction_input or custom)
+ncaps = 11                              # number of Pareto optimal solutions of the front
+c = 0.0001                              # slack variable weight
+emission_commodities = ['co2']          # commodities of the emission objective, empty = all
+construction_input_commodities = []     # commodities of the construction_input objective, empty = all
+MOO_num_workers = 4                     # parallel solves of the front (fallback: MOO_solver_options.toml)
+MOO_solver_options = { threads = 4 }
+# Pareto optimal solutions to explore
+points = "elbow"                        # "all", "elbow" or a list of indices of the front, e.g. [0, 5, 10]
+# f2_values = [150.0]                   # explore the Pareto optimal solutions at these values of f2
+# Alternatives around Pareto points
+slack1 = 0.05                           # band on f1, as a fraction of its range over the Pareto front
+slack2 = 0.05                           # band on f2, as a fraction of its range over the Pareto front
+axis = "tech_category_activity"         # tech_category_activity, tech_category_capacity or tech_category_emission
+# axis_emission_commodities = ['co2']   # required for tech_category_emission
+weighting = "hull_expansion"
+hull_max_dimension = 8                  # most categories in one hull; more are split into groups of hulls
+iteration_limit = 50                    # alternatives around each explored solution
+time_limit_hrs = 12                     # time limit for the alternatives around each explored solution
+MGA_num_workers = 4                     # parallel solves of the alternatives (fallback: MGA_solver_options.toml)
+MGA_solver_options = { threads = 4 }
 
 [monte_carlo]
 # a path from the PROJECT ROOT to the settings file that contains the run data.
