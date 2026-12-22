@@ -63,14 +63,14 @@ def _available_activity_dynamic(
     available += sum(
         model.v_flow_out[r, p, s, d, i, t, v, o] * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
-        if t in model.tech_storage
+        if t in model.tech_storage and t not in model.tech_uncap
         for i in model.process_inputs[r, p, t, v]
         for o in model.process_outputs_by_input[r, p, t, v, i]
     )
     available -= sum(
         model.v_flow_in[r, p, s, d, i, t, v, o] * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
-        if t in model.tech_storage
+        if t in model.tech_storage and t not in model.tech_uncap
         for i in model.process_inputs[r, p, t, v]
         for o in model.process_outputs_by_input[r, p, t, v, i]
     )
