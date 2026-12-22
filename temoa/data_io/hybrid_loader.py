@@ -287,6 +287,9 @@ class HybridLoader:
         self._load_component_data(
             data, model.reserve_margin_method, [(self.config.reserve_margin,)]
         )
+        self._load_component_data(
+            data, model.reserve_exchange_flows, [(self.config.reserve_exchange_flows,)]
+        )
         if myopic_index:
             p0_result = cur.execute(
                 "SELECT min(period) FROM time_period WHERE flag == 'f'"
