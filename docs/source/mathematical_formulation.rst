@@ -840,7 +840,8 @@ The :code:`planning_reserve_margin` parameter specifies the capacity reserve mar
 in the electric sector by region. The capacity reserve margin represents the
 installed generating capacity — expressed as a share of peak load — that must be
 available in reserve to meet contingencies. Temoa estimates peak demand from electricity
-production by time slice.
+production by time slice, less storage charging (a storage input of the same commodity as its
+output). Other storage inputs, such as water flowing into a reservoir, are not subtracted.
 
 
 ramp_down_hourly

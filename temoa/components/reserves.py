@@ -59,7 +59,8 @@ def _available_activity_dynamic(
     )
 
     # Storage
-    # Derated net output flow
+    # Derated net output flow. Only charging (an input of the same commodity as the
+    # output) is netted off: water flowing into a reservoir is not drawn from the system.
     available += sum(
         model.v_flow_out[r, p, s, d, i, t, v, o] * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
@@ -73,6 +74,7 @@ def _available_activity_dynamic(
         if t in model.tech_storage
         for i in model.process_inputs[r, p, t, v]
         for o in model.process_outputs_by_input[r, p, t, v, i]
+        if i == o
     )
 
     # The above code does not consider exchange techs, e.g. electricity
@@ -199,14 +201,15 @@ def _required_available_activity(
     )
 
     # We must take into account flows into storage technologies.
-    # Flows into storage technologies need to be subtracted from the
-    # load calculation.
+    # Charging (an input of the same commodity as the output) is subtracted from the
+    # load calculation. Any other input, such as water flowing into a reservoir, is not load.
     total_generation -= sum(
         model.v_flow_in[r, p, s, d, S_i, t, S_v, S_o]
         for (t, S_v) in model.process_reserve_periods[r, p]
         if t in model.tech_storage
         for S_i in model.process_inputs[r, p, t, S_v]
         for S_o in model.process_outputs_by_input[r, p, t, S_v, S_i]
+        if S_i == S_o
     )
 
     # Electricity imports and exports via exchange techs are accounted
@@ -256,7 +259,9 @@ def reserve_margin_dynamic(
     A dynamic planning reserve margin based on installed capacity, time-slice capacity factors,
     and reserve capacity derates (for example, forced outages due to icing). Unit commitment
     does not change the plant or exchange capacity contributions: offline units still count.
-    Storage continues to contribute derated net output flow.
+    Storage continues to contribute derated net output flow. Only charging, a storage input of
+    the same commodity as its output, is netted off here and in the load; other storage inputs,
+    such as water flowing into a reservoir, are not.
 
     .. math::
         :label: reserve_margin_dynamic
@@ -274,10 +279,9 @@ def reserve_margin_dynamic(
                 \cdot \mathbf{CAP}_{r - r_i,p,t,v}\
                 \cdot SEG_{s^*,d^*} \cdot C2A_{r - r_i, t} \\
             &+ \sum_{t \in (T^s \cap T^{res}), V, I, O} \
-                \left(\
-                \mathbf{FO}_{r,p,s,d,i,t,v,o} - \mathbf{FI}_{r,p,s,d,i,t,v,o}\
-                \right)\
-                \cdot RCD_{r,s,t,v} \\
+                \mathbf{FO}_{r,p,s,d,i,t,v,o} \cdot RCD_{r,s,t,v} \\
+            &- \sum_{t \in (T^s \cap T^{res}), V, I, O,\ i = o} \
+                \mathbf{FI}_{r,p,s,d,i,t,v,o} \cdot RCD_{r,s,t,v} \\
             &\geq\
                 \left[\
                 \sum_{t \in T^{res} \setminus T^{x} \setminus T^a, V, I, O}\
@@ -291,7 +295,7 @@ def reserve_margin_dynamic(
                 \mathbf{FO}_{r_i - r, p, s, d, i, t, v, o} \\
             &- \sum_{t \in T^{res} \cap T^{x}, V, I, O} \
                 \mathbf{FI}_{r - r_i, p, s, d, i, t, v, o} \\
-            &- \left. \sum_{t \in T^{res} \cap T^{s}, V, I, O} \
+            &- \left. \sum_{t \in T^{res} \cap T^{s}, V, I, O,\ i = o} \
                 \mathbf{FI}_{r, p, s, d, i, t, v, o} \right] \cdot (1 + PRM_r) \\
             \\
             &\qquad \qquad \forall \{r, p, s, d\} \in \
@@ -321,6 +325,9 @@ def reserve_margin_static(
     because, since they are not generating any power, their summed contribution across
     regions should be zero.
 
+    Storage charging, a storage input of the same commodity as its output, is subtracted
+    from the load. Other storage inputs, such as water flowing into a reservoir, are not.
+
     .. math::
         :label: reserve_margin_static
 
@@ -341,7 +348,8 @@ def reserve_margin_static(
             \cdot \textbf{FOA}_{r, p, i, t, v, o}\\
             &+ \sum_{ t \in T^{res} \cap T^{x},V,I,O } \textbf{FO}_{r_i-r, p, s, d, i, t, v, o}\\
             &- \sum_{ t \in T^{res} \cap T^{x},V,I,O } \textbf{FI}_{r-r_i, p, s, d, i, t, v, o}\\
-            &- \left.\sum_{ t \in T^{res} \cap T^{s},V,I,O } \textbf{FI}_{r, p, s, d, i, t, v, o}
+            &- \left.\sum_{ t \in T^{res} \cap T^{s},V,I,O,\ i = o }
+            \textbf{FI}_{r, p, s, d, i, t, v, o}
             \right]
             \cdot (1 + PRM_r)\\
 
