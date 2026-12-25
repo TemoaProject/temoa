@@ -48,7 +48,7 @@ def _flow_out(db: Path, tech: str) -> dict[tuple[int, int], float]:
     totals: dict[tuple[int, int], float] = defaultdict(float)
     with contextlib.closing(sqlite3.connect(db)) as con:
         for p, v, flow in con.execute(
-            'SELECT period, vintage, flow FROM output_flow_out WHERE tech = ?', (tech,)
+            'SELECT period, vintage, flow FROM output_flow_out_annual WHERE tech = ?', (tech,)
         ):
             totals[p, v] += flow
     return totals
