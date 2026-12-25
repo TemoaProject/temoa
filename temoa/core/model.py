@@ -280,7 +280,7 @@ class TemoaModel(AbstractModel):
         self.tech_seasonal_storage = Set(within=self.tech_storage)
         """storage technologies using the interseasonal storage feature"""
 
-        self.tech_uncap = Set(within=self.tech_all - self.tech_reserve)
+        self.tech_uncap = Set(within=self.tech_all)
         """techs with unlimited capacity, ALWAYS available within lifespan"""
 
         self.tech_exist = Set()
