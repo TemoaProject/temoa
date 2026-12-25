@@ -55,6 +55,7 @@ class TemoaConfig:
         time_sequencing: str | None = None,
         days_per_period: int = 365,
         reserve_margin: str | None = None,
+        reserve_exchange_flows: bool = False,
         MGA: dict[str, object] | None = None,
         SVMGA: dict[str, object] | None = None,
         myopic: dict[str, object] | None = None,
@@ -156,6 +157,11 @@ class TemoaConfig:
         self.time_sequencing = time_sequencing
         self.days_per_period = days_per_period
         self.reserve_margin = reserve_margin
+        if not isinstance(reserve_exchange_flows, bool):
+            raise ValueError('reserve_exchange_flows must be true or false')
+        if reserve_exchange_flows and reserve_margin != 'dynamic':
+            raise ValueError("reserve_exchange_flows requires reserve_margin = 'dynamic'")
+        self.reserve_exchange_flows = reserve_exchange_flows
 
         self.mga_inputs = MGA
         self.svmga_inputs = SVMGA
@@ -421,6 +427,7 @@ class TemoaConfig:
         msg += '{:>{}s}: {}\n'.format('Time sequencing', width, self.time_sequencing)
         msg += '{:>{}s}: {}\n'.format('Days per period', width, self.days_per_period)
         msg += '{:>{}s}: {}\n'.format('Planning reserve margin', width, self.reserve_margin)
+        msg += '{:>{}s}: {}\n'.format('Reserve exchange flows', width, self.reserve_exchange_flows)
 
         if self.scenario_mode == TemoaMode.MYOPIC and self.myopic_inputs is not None:
             msg += spacer

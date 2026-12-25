@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from pyomo.core import BuildCheck, Set, Var
 from pyomo.environ import (
     AbstractModel,
+    Boolean,
     BuildAction,
     Constraint,
     Expression,
@@ -731,6 +732,8 @@ class TemoaModel(AbstractModel):
 
         # Define parameters associated with electric sector operation
         self.reserve_margin_method = Set()  # How contributions to the reserve margin are calculated
+        # Dynamic method only: count actual exchange flows instead of exchange capacity
+        self.reserve_exchange_flows = Param(domain=Boolean, default=False)
         self.capacity_credit = Param(
             self.regional_indices,
             self.time_optimize,

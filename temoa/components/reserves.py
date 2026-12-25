@@ -81,6 +81,10 @@ def _available_activity_dynamic(
     # Note that a single exchange tech linking regions Ri and Rj is twice
     # defined: once for region "Ri-Rj" and once for region "Rj-Ri".
 
+    # Optionally, count actual exchange flows instead of exchange capacity.
+    if value(model.reserve_exchange_flows):
+        return available + _net_exchange_flow(model, r, p, s, d)
+
     # First, determine the amount of firm capacity each exchange tech
     # contributes.
     for r1r2 in model.regional_indices:
@@ -110,6 +114,39 @@ def _available_activity_dynamic(
             available -= output
 
     return available
+
+
+def _net_exchange_flow(
+    model: TemoaModel, r: Region, p: Period, s: Season, d: TimeOfDay
+) -> ExprLike:
+    """
+    Exchange flow received by region r, less exchange flow sent from it. What is sent is what
+    the far end receives divided by the exchange efficiency, so losses are counted once, at the
+    sending end. These are the same exchange terms as in the load estimate.
+    """
+    links = [
+        (r1r2, *r1r2.split('-'))
+        for r1r2 in model.regional_indices
+        if '-' in r1r2 and (r1r2, p) in model.process_reserve_periods
+    ]
+    received = sum(
+        model.v_flow_out[r1r2, p, s, d, i, t, v, o]
+        for r1r2, _r1, r2 in links
+        if r2 == r
+        for (t, v) in model.process_reserve_periods[r1r2, p]
+        for i in model.process_inputs[r1r2, p, t, v]
+        for o in model.process_outputs_by_input[r1r2, p, t, v, i]
+    )
+    sent = sum(
+        model.v_flow_out[r1r2, p, s, d, i, t, v, o]
+        / get_variable_efficiency(model, r1r2, p, s, d, i, t, v, o)
+        for r1r2, r1, _r2 in links
+        if r1 == r
+        for (t, v) in model.process_reserve_periods[r1r2, p]
+        for i in model.process_inputs[r1r2, p, t, v]
+        for o in model.process_outputs_by_input[r1r2, p, t, v, i]
+    )
+    return received - sent
 
 
 def _available_activity_static(
@@ -296,6 +333,17 @@ def reserve_margin_dynamic(
             \\
             &\qquad \qquad \forall \{r, p, s, d\} \in \
             \Theta_{\text{ReserveMargin}} \text{ and } \forall r_i \in R
+
+    With :code:`reserve_exchange_flows = true` in the configuration, the two exchange capacity
+    terms on the left are replaced by the exchange flows the load estimate uses: what the region
+    receives, less what it sends (what the far end receives divided by the exchange
+    efficiency, so losses are counted once). An import then counts toward the importer's
+    reserve only when power actually flows.
+
+    .. math::
+
+            \sum_{t \in T^{res} \cap T^{x}, V, I, O} \mathbf{FO}_{r_i - r, p, s, d, i, t, v, o}
+            - \sum_{t \in T^{res} \cap T^{x}, V, I, O} \mathbf{FI}_{r - r_i, p, s, d, i, t, v, o}
     """
     return _available_activity_dynamic(model, r, p, s, d) >= _required_available_activity(
         model, r, p, s, d

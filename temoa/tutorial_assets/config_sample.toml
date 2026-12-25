@@ -156,6 +156,15 @@ days_per_period = 365
 #                   capacity value = flow out * reserve capacity derate
 reserve_margin = 'dynamic'
 
+# How exchange technologies (inter-regional lines) count toward the dynamic reserve margin
+#   false (default)
+#       A line's available capacity counts at the receiving end and is subtracted at the
+#       sending end, whether or not power flows.
+#   true
+#       A line's actual flow counts: the receiving end adds what it receives, and the sending
+#       end subtracts what it sends (received / efficiency). Requires reserve_margin = 'dynamic'.
+reserve_exchange_flows = false
+
 # ------------------------------------
 #      SQLITE PERFORMANCE TUNING
 # ------------------------------------
