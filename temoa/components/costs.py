@@ -587,26 +587,49 @@ def total_cost_rule(model: TemoaModel) -> Expression:
         \end{aligned}
 
     Note that capital costs (:math:`{CI}_{r,t,v}`) are handled in several steps.
+    Because Temoa allows for process-specific loan periods (:math:`LLP_{r,t,v}`)
+    separate from process service lifetimes (:math:`LTP_{r,t,v}`), we need to
+    handle loan costs carefully to avoid cost distortions near the end of the model
+    time horizon. In cases where the loan period is less than the lifetime, costs
+    will be paid back over a shorter timeframe than the production benefits that
+    accrue over the process lifetime. If costs and production benefits fully
+    accrue within the model time horizon, no adjustment is needed. However, when
+    new process capacity is built near the end of the horizon and :math:`LLP<LTP`,
+    simply truncating loan payments at the end of the horizon would weight costs
+    disproportionately to benefits: the fraction of loan payments falling within
+    the horizon would exceed the fraction of the process lifetime falling within
+    the horizon. For example, a process with a 20-year loan period and a 40-year
+    lifetime built 10 years before the end of the horizon would incur half of its
+    loan payments but only a quarter of its production within the horizon. To correct
+    this imbalance, loan costs are calculated in the following five steps:
 
-        1. Each capital cost is amortized using the loan rate (i.e., technology-specific discount
-           rate) and loan period.
+        1. Each capital cost is amortized using the loan rate (i.e., process-specific
+           discount rate) and loan period.
 
-        2. The annual stream of payments is converted into a lump sum using the global discount
-           rate and loan period.
+        2. The annual stream of payments is converted into a lump sum using the global
+           discount rate and loan period. Note: all future costs in the model are
+           discounted using the global discount rate.
 
         3. The new lump sum is amortized at the global discount rate over the process lifetime.
+           Note: By re-amortizing at the global discount rate over the process lifetime, we
+           ensure that loan costs are spread in proportion to the benefits of production over
+           the process lifetime.
 
-        4. Loan payments beyond the model time horizon are removed and the lump sum recalculated.
+        4. Payments beyond the model time horizon are removed and the lump sum recalculated.
 
-        5. Finally, the lump sum is discounted back to the beginning of the horizon (:math:`P_0`)
-           using the global discount rate.
+        5. Finally, the lump sum is discounted back to the beginning of the horizon
+           (:math:`P_0`) using the global discount rate.
 
-    Steps 3 and 4 serve to correctly balance the cost-benefit of technologies whose useful lives
-    would extend beyond the planning horizon. While an explicit salvage term is not included, this
-    approach properly captures the capital costs incurred within the model time horizon, accounting
-    for process-specific loan rates and periods.
+    While an explicit salvage term is not included, Steps 3 and 4 have the same effect as one:
+    the in-horizon cost equals the lump sum from Step 2 minus a salvage credit for the remaining
+    lifetime at the end of the horizon, calculated using the global discount rate. Temoa implicitly
+    assumes that each process continues to operate and deliver value through the end of its
+    lifetime, including the years beyond the time horizon. This is a simplifying assumption, but
+    it is a reasonable default given that system conditions beyond the horizon are not modeled.
+    It also means that capacity which would be retired early or stranded beyond the horizon is not
+    penalized.
 
-    In the case of processes using survival curves, steps 3 and 4 do not reamortise costs uniformly
+    In the case of processes using survival curves, Steps 3 and 4 do not reamortise costs uniformly
     over the process lifetime. Instead, costs are amortised over the life of the process in
     proportion to the survival fraction in each year. Note that, for this calculation, a survival
     curve :math:`{LSC}_{r,y,t,v}` must be defined out to the year in which the surviving fraction
