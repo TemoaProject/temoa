@@ -16,7 +16,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING
 
 from deprecated import deprecated
-from pyomo.environ import value
+from pyomo.environ import quicksum, value
 
 from temoa.components import geography, technology
 
@@ -448,7 +448,7 @@ def capacity_constraint(
 
     if t in model.tech_annual:
         # Annual demand technology
-        useful_activity = sum(
+        useful_activity = quicksum(
             (
                 value(model.demand_specific_distribution[r, p, s, d, S_o])
                 if S_o in model.commodity_demand
@@ -459,7 +459,7 @@ def capacity_constraint(
             for S_o in model.process_outputs_by_input[r, p, t, v, S_i]
         )
     else:
-        useful_activity = sum(
+        useful_activity = quicksum(
             model.v_flow_out[r, p, s, d, S_i, t, v, S_o]
             for S_i in model.process_inputs[r, p, t, v]
             for S_o in model.process_outputs_by_input[r, p, t, v, S_i]
@@ -468,7 +468,7 @@ def capacity_constraint(
     if t in model.tech_curtailment:
         # If technologies are present in the curtailment set, then enough
         # capacity must be available to cover both activity and curtailment.
-        curtailment = sum(
+        curtailment = quicksum(
             model.v_curtailment[r, p, s, d, S_i, t, v, S_o]
             for S_i in model.process_inputs[r, p, t, v]
             for S_o in model.process_outputs_by_input[r, p, t, v, S_i]
