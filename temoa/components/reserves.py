@@ -13,7 +13,7 @@ from __future__ import annotations
 from logging import getLogger
 from typing import TYPE_CHECKING
 
-from pyomo.environ import Constraint, Expression, value
+from pyomo.environ import Constraint, Expression, quicksum, value
 
 from .utils import available_output_base, get_variable_efficiency
 
@@ -51,7 +51,7 @@ def _available_activity_dynamic(
 
     # Everything but storage and exchange techs
     # Derated available generation
-    available = sum(
+    available = quicksum(
         available_output_base(model, r, p, s, d, t, v)
         * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
@@ -60,14 +60,14 @@ def _available_activity_dynamic(
 
     # Storage
     # Derated net output flow
-    available += sum(
+    available += quicksum(
         model.v_flow_out[r, p, s, d, i, t, v, o] * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
         if t in model.tech_storage
         for i in model.process_inputs[r, p, t, v]
         for o in model.process_outputs_by_input[r, p, t, v, i]
     )
-    available -= sum(
+    available -= quicksum(
         model.v_flow_in[r, p, s, d, i, t, v, o] * value(model.reserve_capacity_derate[r, s, t, v])
         for (t, v) in model.process_reserve_periods[r, p]
         if t in model.tech_storage
@@ -93,7 +93,7 @@ def _available_activity_dynamic(
             continue
         r1, r2 = r1r2.split('-')
 
-        output = sum(
+        output = quicksum(
             available_output_base(model, r1r2, p, s, d, t, v)
             * value(model.reserve_capacity_derate[r1r2, s, t, v])
             for (t, v) in model.process_reserve_periods[r1r2, p]
@@ -116,7 +116,7 @@ def _available_activity_static(
     model: TemoaModel, r: Region, p: Period, s: Season, d: TimeOfDay
 ) -> Expression:
 
-    available = sum(
+    available = quicksum(
         value(model.capacity_credit[r, p, t, v])
         * model.v_capacity[r, p, t, v]
         * value(model.capacity_to_activity[r, t])
@@ -147,7 +147,7 @@ def _available_activity_static(
         if r2 == r:
             # Add the firm capacity commitment TO this region
             # (this region was guaranteed an import of power)
-            available += sum(
+            available += quicksum(
                 value(model.capacity_credit[r1r2, p, t, v])
                 * model.v_capacity[r1r2, p, t, v]
                 * value(model.capacity_to_activity[r1r2, t])
@@ -157,7 +157,7 @@ def _available_activity_static(
         elif r1 == r:
             # Subtract the firm capacity commitment FROM this region
             # (this region guaranteed an export of power)
-            available -= sum(
+            available -= quicksum(
                 value(model.capacity_credit[r1r2, p, t, v])
                 * model.v_capacity[r1r2, p, t, v]
                 * value(model.capacity_to_activity[r1r2, t])
@@ -175,7 +175,7 @@ def _required_available_activity(
     # In most Temoa input databases, demand is endogenous, so we use electricity
     # generation instead as a proxy for electricity demand.
     # Non-annual generation
-    total_generation = sum(
+    total_generation = quicksum(
         model.v_flow_out[r, p, s, d, S_i, t, S_v, S_o]
         for (t, S_v) in model.process_reserve_periods[r, p]
         if t not in model.tech_annual
@@ -185,7 +185,7 @@ def _required_available_activity(
 
     # Generators might serve demands directly
     # Annual generation
-    total_generation += sum(
+    total_generation += quicksum(
         (
             value(model.demand_specific_distribution[r, p, s, d, S_o])
             if S_o in model.commodity_demand
@@ -201,7 +201,7 @@ def _required_available_activity(
     # We must take into account flows into storage technologies.
     # Flows into storage technologies need to be subtracted from the
     # load calculation.
-    total_generation -= sum(
+    total_generation -= quicksum(
         model.v_flow_in[r, p, s, d, S_i, t, S_v, S_o]
         for (t, S_v) in model.process_reserve_periods[r, p]
         if t in model.tech_storage
@@ -223,7 +223,7 @@ def _required_available_activity(
         # First, determine the exports, and subtract this value from the
         # total generation.
         if r1 == r:
-            total_generation -= sum(
+            total_generation -= quicksum(
                 model.v_flow_out[r1r2, p, s, d, S_i, t, S_v, S_o]
                 / get_variable_efficiency(model, r1r2, p, s, d, S_i, t, S_v, S_o)
                 for (t, S_v) in model.process_reserve_periods[r1r2, p]
@@ -233,7 +233,7 @@ def _required_available_activity(
         # Second, determine the imports, and add this value from the
         # total generation.
         elif r2 == r:
-            total_generation += sum(
+            total_generation += quicksum(
                 model.v_flow_out[r1r2, p, s, d, S_i, t, S_v, S_o]
                 for (t, S_v) in model.process_reserve_periods[r1r2, p]
                 for S_i in model.process_inputs[r1r2, p, t, S_v]
