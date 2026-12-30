@@ -20,6 +20,7 @@ from temoa._internal.table_data_puller import (
     FI,
     CapData,
     FlowType,
+    poll_annual_flows_by_slice,
     poll_capacity_results,
     poll_cost_results,
     poll_emissions,
@@ -60,6 +61,10 @@ BASIC_OUTPUT_TABLES = [
 ]
 
 OPTIONAL_OUTPUT_TABLES = [
+    'output_curtailment_annual',
+    'output_flow_in_annual',
+    'output_flow_out_annual',
+    # no longer written; rows of the scenario in databases that have it are still cleared
     'output_flow_out_summary',
     'output_mc_delta',
     'output_storage_level',
@@ -73,10 +78,21 @@ OUTPUT_THRESHOLD_DEFAULTS = {
     'cost': 1e-2,
 }
 
-FLOW_SUMMARY_FILE_LOC = (
-    resources.files('temoa.extensions.modeling_to_generate_alternatives')
-    / 'make_flow_summary_table.sql'
-)
+# Each flow summed over the time slices of its period, written for every flow in every run
+ANNUAL_FLOW_TABLES = {
+    FlowType.OUT: 'output_flow_out_annual',
+    FlowType.IN: 'output_flow_in_annual',
+    FlowType.CURTAIL: 'output_curtailment_annual',
+    FlowType.FLEX: 'output_curtailment_annual',
+}
+# Flows by time slice, written as time_slice_flows asks
+TIME_SLICE_FLOW_TABLES = {
+    FlowType.OUT: 'output_flow_out',
+    FlowType.IN: 'output_flow_in',
+    FlowType.CURTAIL: 'output_curtailment',
+    FlowType.FLEX: 'output_curtailment',
+}
+ANNUAL_FLOW_TABLES_FILE_LOC = resources.files('temoa.db_schema') / 'annual_flow_tables.sql'
 MC_TWEAKS_FILE_LOC = resources.files('temoa.extensions.monte_carlo') / 'make_deltas_table.sql'
 
 
@@ -87,8 +103,12 @@ class TableWriter:
         self.config = config
         self.tech_sectors: dict[str, str] | None = None
         self.flow_register: dict[FI, dict[FlowType, float]] = {}
+        # the flows of flow_register that have one value a year, spread over the time slices,
+        # polled only when time_slice_flows is 'all'
+        self.annual_flows_by_slice: dict[FI, dict[FlowType, float]] = {}
         self.emission_register: dict[EI, float] | None = None
         self.con = None
+        self._annual_flow_tables_made = False
 
         # Cache for table columns to avoid repeated PRAGMA calls
         self._table_columns_cache: dict[str, set[str]] = {}
@@ -314,6 +334,11 @@ class TableWriter:
 
             self.flow_register = self.calculate_flows(model)
             self.check_flow_balance(model)
+            self.annual_flows_by_slice = (
+                poll_annual_flows_by_slice(model, self.output_threshold_activity)
+                if self.config.time_slice_flows == 'all'
+                else {}
+            )
             self.write_flow_tables(iteration=iteration)
 
             if results_with_duals:
@@ -351,7 +376,7 @@ class TableWriter:
             self.write_emissions(iteration=iteration)
 
             self._insert_capacity_results(brick.capacity_data, iteration=iteration)
-            self._insert_summary_flow_results(flow_data=brick.flow_data, iteration=iteration)
+            self._insert_annual_flow_results(flow_data=brick.flow_data, iteration=iteration)
             self._insert_cost_results(
                 regular_entries=brick.cost_data,
                 exchange_entries=brick.exchange_cost_data,
@@ -560,53 +585,65 @@ class TableWriter:
         self.connection.commit()
 
     def write_flow_tables(self, iteration: int | None = None) -> None:
+        """
+        Write every flow once a year to the annual flow tables and, as time_slice_flows asks, by
+        time slice to output_flow_in, output_flow_out and output_curtailment:
+        'none' writes no flows by time slice; 'non_annual' writes the flows that vary by time
+        slice; 'all' also writes the flows that have one value a year (annual technologies,
+        construction inputs and end-of-life outputs) spread over the time slices.
+        """
         if not self.tech_sectors or not self.flow_register:
             raise RuntimeError('Dependencies missing (tech_sectors or flow_register)')
+
+        self._insert_annual_flow_results(flow_data=self.flow_register, iteration=iteration)
+
+        if self.config.time_slice_flows == 'none':
+            return
+        registers = [self.flow_register]
+        if self.config.time_slice_flows == 'all':
+            registers.append(self.annual_flows_by_slice)
 
         scenario = self._get_scenario_name(iteration)
 
         # Structure to hold list of dicts for each table type
         table_data: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
 
-        map_flow_to_table = {
-            FlowType.OUT: 'output_flow_out',
-            FlowType.IN: 'output_flow_in',
-            FlowType.CURTAIL: 'output_curtailment',
-            FlowType.FLEX: 'output_curtailment',
-        }
-
-        for fi, flows in self.flow_register.items():
-            sector = self.tech_sectors.get(fi.t)
-
-            for flow_type, val in flows.items():
-                if abs(val) < self.output_threshold_activity:
+        for register in registers:
+            for fi, flows in register.items():
+                if fi.s is None:
+                    # a flow that has one value a year, written only to the annual flow tables
                     continue
+                sector = self.tech_sectors.get(fi.t)
 
-                table_name = map_flow_to_table.get(flow_type)
-                if not table_name:
-                    continue
+                for flow_type, val in flows.items():
+                    if abs(val) < self.output_threshold_activity:
+                        continue
 
-                row: dict[str, Any] = {
-                    'scenario': scenario,
-                    'region': fi.r,
-                    'sector': sector,
-                    'period': fi.p,
-                    'season': fi.s,
-                    'tod': fi.d,
-                    'input_comm': fi.i,
-                    'tech': fi.t,
-                    'vintage': fi.v,
-                    'output_comm': fi.o,
-                    'units': self._get_flow_units(flow_type, fi.i, fi.o),
-                }
+                    table_name = TIME_SLICE_FLOW_TABLES.get(flow_type)
+                    if not table_name:
+                        continue
 
-                # Assign value to correct column name based on table/type
-                if table_name == 'output_curtailment':
-                    row['curtailment'] = val
-                else:
-                    row['flow'] = val
+                    row: dict[str, Any] = {
+                        'scenario': scenario,
+                        'region': fi.r,
+                        'sector': sector,
+                        'period': fi.p,
+                        'season': fi.s,
+                        'tod': fi.d,
+                        'input_comm': fi.i,
+                        'tech': fi.t,
+                        'vintage': fi.v,
+                        'output_comm': fi.o,
+                        'units': self._get_flow_units(flow_type, fi.i, fi.o),
+                    }
 
-                table_data[table_name].append(row)
+                    # Assign value to correct column name based on table/type
+                    if table_name == 'output_curtailment':
+                        row['curtailment'] = val
+                    else:
+                        row['flow'] = val
+
+                    table_data[table_name].append(row)
 
         for table_name, records in table_data.items():
             self._bulk_insert(table_name, records)
@@ -641,50 +678,58 @@ class TableWriter:
             return unit_prop.get_flow_out_units(output_comm)
         return None
 
-    def write_summary_flow(self, model: TemoaModel, iteration: int | None = None) -> None:
-        flow_data = self.calculate_flows(model=model)
-        self._insert_summary_flow_results(flow_data=flow_data, iteration=iteration)
+    def write_annual_flows(self, model: TemoaModel, iteration: int | None = None) -> None:
+        """Write a solved model's flows to the annual flow tables only."""
+        self._insert_annual_flow_results(flow_data=self.calculate_flows(model), iteration=iteration)
 
-    def _insert_summary_flow_results(
+    def _insert_annual_flow_results(
         self, flow_data: dict[FI, dict[FlowType, float]], iteration: int | None
     ) -> None:
+        """Write each flow, summed over the time slices of its period, to the annual flow tables."""
         if self.tech_sectors is None:
             raise RuntimeError('tech sectors not available... code error')
 
         scenario = self._get_scenario_name(iteration)
         self.flow_register = flow_data
+        if not self._annual_flow_tables_made:
+            # databases made before the annual flow tables were added to the schema lack them
+            self.execute_script(ANNUAL_FLOW_TABLES_FILE_LOC)
+            self._annual_flow_tables_made = True
 
-        # Aggregate flows (sum across seasons/time of day)
-        output_flows: defaultdict[
-            tuple[str, Period, str | None, Technology, Vintage, str | None], float
-        ] = defaultdict(float)
+        # Sum each flow over the time slices of its period. Curtailment and flex share a table.
+        # (table, flow type for units, region, period, input, tech, vintage, output): total
+        totals: defaultdict[tuple[Any, ...], float] = defaultdict(float)
+        for fi, flows in flow_data.items():
+            for flow_type, val in flows.items():
+                table_name = ANNUAL_FLOW_TABLES.get(flow_type)
+                if not table_name:
+                    continue
+                units_type = FlowType.CURTAIL if flow_type == FlowType.FLEX else flow_type
+                totals[table_name, units_type, fi.r, fi.p, fi.i, fi.t, fi.v, fi.o] += val
 
-        for fi, flows in self.flow_register.items():
-            val = flows.get(FlowType.OUT)
-            if val:
-                key = (fi.r, fi.p, fi.i, fi.t, fi.v, fi.o)
-                output_flows[key] += val
-
-        records = []
-        for (r, p, i, t, v, o), val in output_flows.items():
+        table_data: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+        for (table_name, units_type, r, p, i, t, v, o), val in totals.items():
             if abs(val) < self.output_threshold_activity:
                 continue
-            records.append(
-                {
-                    'scenario': scenario,
-                    'region': r,
-                    'sector': self.tech_sectors.get(t),
-                    'period': p,
-                    'input_comm': i,
-                    'tech': t,
-                    'vintage': v,
-                    'output_comm': o,
-                    'flow': val,
-                    'units': None,
-                }
-            )
+            row: dict[str, Any] = {
+                'scenario': scenario,
+                'region': r,
+                'sector': self.tech_sectors.get(t),
+                'period': p,
+                'input_comm': i,
+                'tech': t,
+                'vintage': v,
+                'output_comm': o,
+                'units': self._get_flow_units(units_type, i, o),
+            }
+            if table_name == 'output_curtailment_annual':
+                row['curtailment'] = val
+            else:
+                row['flow'] = val
+            table_data[table_name].append(row)
 
-        self._bulk_insert('output_flow_out_summary', records)
+        for table_name, records in table_data.items():
+            self._bulk_insert(table_name, records)
         self.connection.commit()
 
     def check_flow_balance(self, model: TemoaModel) -> bool:
@@ -849,9 +894,6 @@ class TableWriter:
 
         self.connection.executescript(sql_commands)
         self.connection.commit()
-
-    def make_summary_flow_table(self) -> None:
-        self.execute_script(FLOW_SUMMARY_FILE_LOC)
 
     def make_mc_tweaks_table(self) -> None:
         self.execute_script(MC_TWEAKS_FILE_LOC)

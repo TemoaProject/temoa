@@ -13,6 +13,14 @@ from temoa.extensions.framework import normalize_extension_ids, resolve_extensio
 
 logger = getLogger(__name__)
 
+# Which flows are written by time slice to output_flow_in, output_flow_out and output_curtailment.
+# Every flow is always written once a year to the annual flow tables.
+#   none: no flows by time slice
+#   non_annual: the flows that vary by time slice
+#   all: also the flows that have one value a year (annual technologies, construction inputs and
+#        end-of-life outputs), spread over the time slices as the commodity balance spreads them
+TIME_SLICE_FLOWS_OPTIONS = ('none', 'non_annual', 'all')
+
 
 class SolverNotAvailableError(Exception):
     """Raised when a required solver executable cannot be found in the system's PATH."""
@@ -51,6 +59,7 @@ class TemoaConfig:
         save_excel: bool = False,
         save_duals: bool = False,
         save_storage_levels: bool = False,
+        time_slice_flows: str = 'none',
         save_lp_file: bool = False,
         time_sequencing: str | None = None,
         days_per_period: int = 365,
@@ -152,6 +161,12 @@ class TemoaConfig:
         self.save_excel = save_excel
         self.save_duals = save_duals
         self.save_storage_levels = save_storage_levels
+        self.time_slice_flows = str(time_slice_flows).strip().lower()
+        if self.time_slice_flows not in TIME_SLICE_FLOWS_OPTIONS:
+            raise ValueError(
+                f'Invalid time_slice_flows: "{time_slice_flows}".  Valid choices are: '
+                f'{list(TIME_SLICE_FLOWS_OPTIONS)}'
+            )
         self.save_lp_file = save_lp_file
         self.time_sequencing = time_sequencing
         self.days_per_period = days_per_period
@@ -407,6 +422,7 @@ class TemoaConfig:
         msg += '{:>{}s}: {}\n'.format('Pyomo LP write status', width, self.save_lp_file)
         msg += '{:>{}s}: {}\n'.format('Save duals to output db', width, self.save_duals)
         msg += '{:>{}s}: {}\n'.format('Save storage to output db', width, self.save_storage_levels)
+        msg += '{:>{}s}: {}\n'.format('Flows by time slice', width, self.time_slice_flows)
 
         msg += spacer
         msg += '{:>{}s}: {}\n'.format('SQLite journal mode', width, self.sqlite_journal_mode)

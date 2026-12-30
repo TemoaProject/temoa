@@ -339,8 +339,8 @@ def test_curtailment(solved_connection: SolvedConnection) -> None:
     curt = (
         con.cursor()
         .execute(
-            f"SELECT SUM(curtailment) FROM main.output_curtailment WHERE tech LIKE '{tech}' AND "
-            f'period == 2000'
+            'SELECT SUM(curtailment) FROM main.output_curtailment_annual '
+            f"WHERE tech LIKE '{tech}' AND period == 2000"
         )
         .fetchone()[0]
     )

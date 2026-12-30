@@ -158,15 +158,37 @@ successful run completion.
 - :code:`output_dual_variable`
 - :code:`output_objective`
 - :code:`output_curtailment`
+- :code:`output_curtailment_annual`
 - :code:`output_net_capacity`
 - :code:`output_built_capacity`
 - :code:`output_retired_capacity`
 - :code:`output_flow_in`
 - :code:`output_flow_out`
-- :code:`output_flow_out_summary`
+- :code:`output_flow_in_annual`
+- :code:`output_flow_out_annual`
 - :code:`output_storage_level`
 - :code:`output_emission`
 - :code:`output_cost`
+
+:code:`output_flow_in_annual`, :code:`output_flow_out_annual` and
+:code:`output_curtailment_annual` hold each flow summed over the time slices of its period.
+They are written in every run; read them for yearly totals. Very small flows are left out (see
+:code:`output_threshold_activity` in the configuration file), so a missing row does not always
+mean no flow.
+:code:`output_flow_in`, :code:`output_flow_out` and :code:`output_curtailment` hold flows by
+time slice, as the :code:`time_slice_flows` setting in the configuration file asks:
+
+- :code:`"none"` (the default): no flows by time slice.
+- :code:`"non_annual"`: the flows that vary by time slice. Annual technologies' flows,
+  construction inputs and end-of-life outputs have one value a year and are written only to
+  the annual tables.
+- :code:`"all"`: every flow by time slice. Flows that have one value a year are spread over the
+  time slices as the commodity balance spreads them: an annual technology's flows to a demand
+  by the demand's distribution, all others by each time slice's share of the year. This is what
+  Temoa wrote before the annual tables were added.
+
+MGA iterations and Monte Carlo runs write the annual tables only. :code:`output_flow_out_summary`,
+which they wrote before, is no longer written.
 
 Finally, the database tables below do not have a directed mapping to the model
 code.

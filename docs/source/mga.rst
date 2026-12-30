@@ -147,7 +147,7 @@ The results are spread across several tables, consistent with standard Temoa run
 
 *   **output_objective**: Stores the total system cost and MGA optimization objective for each iteration.
 *   **output_net_capacity**: Stores the installed capacity for each technology, period, and iteration.
-*   **output_flow_out** / **output_flow_out_summary**: Stores energy flows between technologies.
+*   **output_flow_out_annual** / **output_flow_in_annual** / **output_curtailment_annual**: Stores energy flows between technologies, summed over the year, for each iteration; the baseline solve also fills **output_flow_out**, **output_flow_in** and **output_curtailment** by time slice, as the ``time_slice_flows`` setting asks.
 *   **output_emission**: Stores emission results per commodity and technology.
 *   **output_cost**: Stores detailed cost breakdowns (investment, fixed, variable).
 

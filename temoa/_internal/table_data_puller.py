@@ -23,8 +23,18 @@ from temoa.components.utils import get_variable_efficiency
 from temoa.types.model_types import EI, FI, SLI, CapData, FlowType
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from temoa.core.model import TemoaModel
-    from temoa.types.core_types import Commodity, Period, Region, Technology, Vintage
+    from temoa.types.core_types import (
+        Commodity,
+        Period,
+        Region,
+        Season,
+        Technology,
+        TimeOfDay,
+        Vintage,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -180,40 +190,83 @@ def poll_flow_results(model: TemoaModel, epsilon: float = 1e-5) -> dict[FI, dict
         res[fi][FlowType.OUT] -= flow
 
     # ---- annual ----
+    # Flows with one value a year (annual technologies, construction inputs and end-of-life
+    # outputs) are reported once a year, with season and time of day None.
+    _poll_annual_flows(model, res, epsilon, by_slice=False)
+
+    if 'unit_commitment' in model.enabled_extensions:
+        import temoa.extensions.unit_commitment.core.data_puller as uc
+
+        uc.poll_startup_input_results(model, res, epsilon)
+
+    return res
+
+
+def poll_annual_flows_by_slice(
+    model: TemoaModel, epsilon: float = 1e-5
+) -> dict[FI, dict[FlowType, float]]:
+    """
+    Poll a solved model for the flows that have one value a year (annual technologies,
+    construction inputs and end-of-life outputs), spread over the time slices as the commodity
+    balance spreads them: an annual technology's flows to a demand by the demand's distribution,
+    all others by each time slice's share of the year.
+    :param model: A solved Model
+    :param epsilon: epsilon (default 1e-5)
+    :return: nested dictionary of FlowIndex, FlowType : value
+    """
+    dd: functools.partial[dict[FlowType, float]] = functools.partial(defaultdict, float)
+    res: dict[FI, dict[FlowType, float]] = defaultdict(dd)
+    _poll_annual_flows(model, res, epsilon, by_slice=True)
+    return res
+
+
+def _poll_annual_flows(
+    model: TemoaModel, res: dict[FI, dict[FlowType, float]], epsilon: float, by_slice: bool
+) -> None:
+    """
+    Add the flows that have one value a year to res: once a year, with season and time of day
+    None, or spread over the time slices.
+    """
+
+    def shares(
+        r: Region, p: Period, demand: Commodity | None = None
+    ) -> Iterator[tuple[Season | None, TimeOfDay | None, float]]:
+        if not by_slice:
+            yield None, None, 1.0
+            return
+        for s in model.time_season:
+            for d in model.time_of_day:
+                if demand is not None:
+                    yield s, d, value(model.demand_specific_distribution[r, p, s, d, demand])
+                else:
+                    yield s, d, value(model.segment_fraction[s, d])
 
     # basic annual flows
     for r, p, i, t, v, o in model.v_flow_out_annual.keys():
         # Make sure this isn't just a non-annual demand tech
         if t not in model.tech_annual:
             continue
-        for s in model.time_season:
-            for d in model.time_of_day:
-                if o in model.commodity_demand:
-                    distribution = value(model.demand_specific_distribution[r, p, s, d, o])
-                else:
-                    distribution = value(model.segment_fraction[s, d])
-                fi = FI(r, p, s, d, i, t, v, o)
-                flow = value(model.v_flow_out_annual[r, p, i, t, v, o]) * distribution
-                if abs(flow) < epsilon:
-                    continue
-                res[fi][FlowType.OUT] = flow
-                res[fi][FlowType.IN] = flow / value(model.efficiency[ritvo(fi)])
-                res[fi][FlowType.LOST] = (1 - value(model.efficiency[ritvo(fi)])) * res[fi][
-                    FlowType.IN
-                ]
+        demand = o if o in model.commodity_demand else None
+        annual = value(model.v_flow_out_annual[r, p, i, t, v, o])
+        for s, d, share in shares(r, p, demand):
+            fi = FI(r, p, s, d, i, t, v, o)
+            flow = annual * share
+            if abs(flow) < epsilon:
+                continue
+            res[fi][FlowType.OUT] = flow
+            res[fi][FlowType.IN] = flow / value(model.efficiency[ritvo(fi)])
+            res[fi][FlowType.LOST] = (1 - value(model.efficiency[ritvo(fi)])) * res[fi][FlowType.IN]
 
     # flex annual
     for r, p, i, t, v, o in model.v_flex_annual.keys():
-        for s in model.time_season:
-            for d in model.time_of_day:
-                fi = FI(r, p, s, d, i, t, v, o)
-                flow = value(model.v_flex_annual[r, p, i, t, v, o]) * value(
-                    model.segment_fraction[s, d]
-                )
-                if abs(flow) < epsilon:
-                    continue
-                res[fi][FlowType.FLEX] = flow
-                res[fi][FlowType.OUT] -= flow
+        annual = value(model.v_flex_annual[r, p, i, t, v, o])
+        for s, d, share in shares(r, p):
+            fi = FI(r, p, s, d, i, t, v, o)
+            flow = annual * share
+            if abs(flow) < epsilon:
+                continue
+            res[fi][FlowType.FLEX] = flow
+            res[fi][FlowType.OUT] -= flow
 
     # construction flows
     for r, i, t, v in model.construction_input.sparse_keys():
@@ -222,13 +275,12 @@ def poll_flow_results(model: TemoaModel, epsilon: float = 1e-5) -> dict[FI, dict
             * value(model.v_new_capacity[r, t, v])
             / value(model.period_length[v])
         )
-        for s in model.time_season:
-            for d in model.time_of_day:
-                fi = FI(r, v, s, d, i, t, v, cast('Commodity', None))
-                flow = annual * value(model.segment_fraction[s, d])
-                if abs(flow) < epsilon:
-                    continue
-                res[fi][FlowType.IN] = flow
+        for s, d, share in shares(r, v):
+            fi = FI(r, v, s, d, i, t, v, cast('Commodity', None))
+            flow = annual * share
+            if abs(flow) < epsilon:
+                continue
+            res[fi][FlowType.IN] = flow
 
     # end of life flows
     for r, t, v, o in model.end_of_life_output.sparse_keys():
@@ -238,20 +290,12 @@ def poll_flow_results(model: TemoaModel, epsilon: float = 1e-5) -> dict[FI, dict
             annual = value(model.end_of_life_output[r, t, v, o]) * value(
                 model.v_annual_retirement[r, p, t, v]
             )
-            for s in model.time_season:
-                for d in model.time_of_day:
-                    fi = FI(r, p, s, d, cast('Commodity', None), t, v, o)
-                    flow = annual * value(model.segment_fraction[s, d])
-                    if abs(flow) < epsilon:
-                        continue
-                    res[fi][FlowType.OUT] = flow
-
-    if 'unit_commitment' in model.enabled_extensions:
-        import temoa.extensions.unit_commitment.core.data_puller as uc
-
-        uc.poll_startup_input_results(model, res, epsilon)
-
-    return res
+            for s, d, share in shares(r, p):
+                fi = FI(r, p, s, d, cast('Commodity', None), t, v, o)
+                flow = annual * share
+                if abs(flow) < epsilon:
+                    continue
+                res[fi][FlowType.OUT] = flow
 
 
 def poll_storage_level_results(model: TemoaModel, epsilon: float = 1e-5) -> dict[SLI, float]:
