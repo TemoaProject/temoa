@@ -65,13 +65,11 @@ class ResultPoller:
     def __init__(
         self,
         config: TemoaConfig,
-        check_balance: bool = False,
         costs_and_emissions: bool = True,
     ) -> None:
         """
         Args:
             config: The config of the run.
-            check_balance: Whether to log the flows that are not balanced.
             costs_and_emissions: Whether to poll costs and emissions, which are left empty if not.
         """
         self.capacity_threshold = resolve_output_threshold(config, 'capacity')
@@ -81,7 +79,6 @@ class ResultPoller:
         self.flows_indexing = config.flows_indexing
         self.save_storage_levels = config.save_storage_levels
         self.save_duals = config.save_duals
-        self.check_balance = check_balance
         self.costs_and_emissions = costs_and_emissions
 
     def poll(self, model: TemoaModel) -> PolledResults:
@@ -100,8 +97,6 @@ class ResultPoller:
         flows = poll_flow_results(
             model, self.activity_threshold, flows_indexing=self.flows_indexing
         )
-        if self.check_balance:
-            check_flow_balance(flows, model.tech_storage)
         unit_commitment = None
         if 'unit_commitment' in model.enabled_extensions:
             import temoa.extensions.unit_commitment.core.data_puller as uc_puller
