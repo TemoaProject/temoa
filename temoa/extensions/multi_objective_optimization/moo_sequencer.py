@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pyomo.environ as pyo
 from pyomo.opt import check_optimal_termination
 
-from temoa._internal.result_poller import PolledResults, ResultPoller
+from temoa._internal.result_poller import PolledResults, ResultPoller, check_flow_balance
 from temoa._internal.run_actions import build_instance, solve_instance
 from temoa._internal.table_writer import TableWriter
 from temoa.core.solver_spec import (
@@ -378,9 +378,7 @@ class MooSequencer:
         log_queue: Queue[Any] = WORKER_CONTEXT.Queue(50)
         solver_logs = self.config.output_path / 'solver_logs'
         solver_logs.mkdir(exist_ok=True)
-        result_extractor = MooResultExtractor(
-            ResultPoller(self.config, check_balance=True), self.labels
-        )
+        result_extractor = MooResultExtractor(ResultPoller(self.config), self.labels)
         workers: list[BaseProcess] = []
         pending = list(caps.items())
         stopped = 0
@@ -434,6 +432,8 @@ class MooSequencer:
                 elif result is not None:
                     n = int(result.name.split('-')[-1])
                     self._record(result, iteration=n, cap=caps[n])
+                    if not check_flow_balance(result.results.flows, instance.tech_storage):
+                        logger.warning('The flows of MOO solution %d are not balanced.', n)
                     found[n] = self.objective_values(result)
                 self._handle_logs(log_queue)
                 time.sleep(0.05)
