@@ -15,6 +15,8 @@ from temoa.extensions.multi_objective_optimization.moo_constants import MooObjec
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from pyomo.core import Expression
+
     from temoa.core.model import TemoaModel
     from temoa.types import Commodity
 
@@ -22,8 +24,8 @@ logger = getLogger(__name__)
 
 
 def _select_commodities(
-    requested: Iterable[str] | None, available: set[str], description: str
-) -> set[str]:
+    requested: Iterable[Commodity] | None, available: set[Commodity], description: str
+) -> set[Commodity]:
     """Return the requested commodities, or all the available ones if none is requested"""
     if not requested:
         return set(available)
@@ -39,7 +41,8 @@ def _select_commodities(
     return selected
 
 
-def emission_commodities_in_model(model: TemoaModel) -> set[str]:
+def emission_commodities_in_model(model: TemoaModel) -> set[Commodity]:
+    """The commodities with activity, embodied, end of life or start-up emissions"""
     commodities = {e for _r, e, *_ in model.emission_activity.sparse_keys()}
     commodities |= {e for _r, e, *_ in model.emission_embodied.sparse_keys()}
     commodities |= {e for _r, e, *_ in model.emission_end_of_life.sparse_keys()}
@@ -49,11 +52,14 @@ def emission_commodities_in_model(model: TemoaModel) -> set[str]:
     return commodities
 
 
-def construction_input_commodities_in_model(model: TemoaModel) -> set[str]:
+def construction_input_commodities_in_model(model: TemoaModel) -> set[Commodity]:
+    """The commodities consumed to build new capacity"""
     return {i for _r, i, _t, _v in model.construction_input.sparse_keys()}
 
 
-def total_emission_expression(model: TemoaModel, emission_commodities: Iterable[str] | None) -> Any:
+def total_emission_expression(
+    model: TemoaModel, emission_commodities: Iterable[Commodity] | None
+) -> float | Expression:
     """
     Total emissions over the whole time horizon, summed over the selected emission commodities
     (all of them if none is selected).  Activity, embodied and end of life emissions are included.
@@ -93,8 +99,7 @@ def total_emission_expression(model: TemoaModel, emission_commodities: Iterable[
         from temoa.extensions.unit_commitment.components import startup
 
         startup_emissions = quicksum(
-            startup.uc_startup_emissions_rpe(model, r, p, cast('Commodity', e))
-            * value(model.period_length[p])
+            startup.uc_startup_emissions_rpe(model, r, p, e) * value(model.period_length[p])
             for r in model.regions
             for p in model.time_optimize
             for e in selected
@@ -125,8 +130,8 @@ def total_emission_expression(model: TemoaModel, emission_commodities: Iterable[
 
 
 def total_construction_input_expression(
-    model: TemoaModel, construction_input_commodities: Iterable[str] | None
-) -> Any:
+    model: TemoaModel, construction_input_commodities: Iterable[Commodity] | None
+) -> float | Expression:
     """
     Total commodity consumption due to construction inputs over the whole time horizon, summed
     over the selected commodities (all of them if none is selected).
@@ -146,11 +151,24 @@ def total_construction_input_expression(
 
 def objective_expression(
     model: TemoaModel,
-    objective: MooObjective,
-    emission_commodities: Iterable[str] | None = None,
-    construction_input_commodities: Iterable[str] | None = None,
-) -> Any:
-    match objective:
+    objective_type: MooObjective,
+    emission_commodities: Iterable[Commodity] | None = None,
+    construction_input_commodities: Iterable[Commodity] | None = None,
+) -> float | Expression:
+    """
+    The expression of a built-in objective function.
+
+    Args:
+        model: The model, with its variables and parameters.
+        objective_type: The type of objective function to build.
+        emission_commodities: The commodities of the emission objective, all of them if empty.
+        construction_input_commodities: The commodities of the construction input objective, all of
+            them if empty.
+
+    Returns:
+        The expression, or the number 0 if no variable of the model contributes to it.
+    """
+    match objective_type:
         case MooObjective.COST:
             return real_cost_rule(model)
         case MooObjective.CHOICE_SCORE:

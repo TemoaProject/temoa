@@ -9,14 +9,18 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from logging import getLogger
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pyomo.environ import quicksum, value
 
 if TYPE_CHECKING:
+    from collections.abc import Container, Iterable
     from sqlite3 import Connection
 
+    from pyomo.core import Expression
+
     from temoa.core.model import TemoaModel
+    from temoa.types.index_types import RegionPeriodTechVintage, RegionTechVintage
 
 logger = getLogger(__name__)
 
@@ -33,10 +37,12 @@ WEIGHT_TABLES: dict[str, tuple[str, ...]] = {
 
 @dataclass
 class CustomObjectiveWeights:
+    """A user-defined objective function: its name and its weights"""
+
     name: str
-    activity: dict[tuple[Any, ...], float] = field(default_factory=dict)
-    built_capacity: dict[tuple[Any, ...], float] = field(default_factory=dict)
-    net_capacity: dict[tuple[Any, ...], float] = field(default_factory=dict)
+    activity: dict[RegionPeriodTechVintage, float] = field(default_factory=dict)
+    built_capacity: dict[RegionTechVintage, float] = field(default_factory=dict)
+    net_capacity: dict[RegionPeriodTechVintage, float] = field(default_factory=dict)
 
 
 def _table_exists(con: Connection, table: str) -> bool:
@@ -92,14 +98,14 @@ def load_custom_objective_weights(con: Connection, name: str) -> CustomObjective
 
     return CustomObjectiveWeights(
         name=name,
-        activity=rows.get(ACTIVITY_TABLE, {}),
-        built_capacity=rows.get(BUILT_CAPACITY_TABLE, {}),
-        net_capacity=rows.get(NET_CAPACITY_TABLE, {}),
+        activity=cast('dict[RegionPeriodTechVintage, float]', rows.get(ACTIVITY_TABLE, {})),
+        built_capacity=cast('dict[RegionTechVintage, float]', rows.get(BUILT_CAPACITY_TABLE, {})),
+        net_capacity=cast('dict[RegionPeriodTechVintage, float]', rows.get(NET_CAPACITY_TABLE, {})),
     )
 
 
 def _check_indices(
-    name: str, table: str, indices: dict[tuple[Any, ...], float], valid: Any
+    name: str, table: str, indices: Iterable[tuple[Any, ...]], valid: Container[Any]
 ) -> None:
     invalid = sorted(idx for idx in indices if idx not in valid)
     if invalid:
@@ -111,15 +117,17 @@ def _check_indices(
         raise ValueError(msg)
 
 
-def custom_objective_expression(model: TemoaModel, weights: CustomObjectiveWeights) -> Any:
+def custom_objective_expression(
+    model: TemoaModel, weights: CustomObjectiveWeights
+) -> float | Expression:
     """
     Weighted sum of the total activity over the time horizon, the built capacity and the net
     capacity in each period
     """
     activity: Any = 0
     if weights.activity:
-        flows: dict[tuple[Any, ...], list[Any]] = defaultdict(list)
-        valid: set[tuple[Any, ...]] = set()
+        flows: dict[RegionPeriodTechVintage, list[Any]] = defaultdict(list)
+        valid: set[RegionPeriodTechVintage] = set()
         for r, p, s, d, i, t, v, o in model.v_flow_out:
             valid.add((r, p, t, v))
             if (r, p, t, v) in weights.activity:
