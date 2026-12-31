@@ -1,3 +1,4 @@
+import logging
 import shutil
 import sqlite3
 from importlib import resources
@@ -8,11 +9,13 @@ import pyomo.environ as pyo
 import pytest
 from pyomo.opt import SolverResults
 
+from temoa._internal.result_poller import PolledResults, ResultPoller
 from temoa._internal.temoa_sequencer import TemoaSequencer
 from temoa.core.config import TemoaConfig
 from temoa.core.modes import TemoaMode
 from temoa.extensions.multi_objective_optimization.moo_constants import MooObjective
 from temoa.extensions.multi_objective_optimization.moo_sequencer import is_suboptimal
+from temoa.types.model_types import FlowType
 
 TESTING_OUTPUTS = Path(__file__).parent / 'testing_outputs'
 
@@ -120,6 +123,37 @@ def test_storage_levels(tmp_path: Path, save_storage_levels: bool) -> None:
     assert set(res) == {'moo-0', 'moo-1', 'moo-2'}
     storage = _scenarios(tmp_path / 'utopia.sqlite', 'output_storage_level')
     assert set(storage) == (set(res) if save_storage_levels else set())
+
+
+class _UnbalancedPoller(ResultPoller):
+    def poll(self, model: Any) -> PolledResults:
+        results = super().poll(model)
+        for fi, flows in results.flows.items():
+            if fi.i and fi.o and fi.t not in model.tech_storage and flows.get(FlowType.IN):
+                flows[FlowType.IN] *= 2
+        return results
+
+
+@pytest.mark.parametrize('balanced', [True, False])
+def test_balance_warnings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    balanced: bool,
+) -> None:
+    """The unbalanced flows of the solutions of the workers are logged by the main process"""
+    if not balanced:
+        monkeypatch.setattr(
+            'temoa.extensions.multi_objective_optimization.moo_sequencer.ResultPoller',
+            _UnbalancedPoller,
+        )
+    inputs = {'f1': 'cost', 'f2': 'emission', 'ncaps': 2, 'emission_commodities': ['co2']}
+    with caplog.at_level(logging.WARNING):
+        run_moo(tmp_path, 'utopia.sqlite', inputs)
+    assert ('Flow imbalance > 2%' in caplog.text) is not balanced
+    for n in range(2):
+        warning = f'The flows of MOO solution {n} are not balanced.'
+        assert (warning in caplog.text) is not balanced
 
 
 @pytest.mark.skipif(not _gurobi_available(), reason='needs a licensed Gurobi')

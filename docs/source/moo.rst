@@ -192,17 +192,20 @@ Outputs
 Each Pareto optimal solution is saved in the output tables under the scenario
 name ``<scenario>-<n>``, with ``n`` ranging from ``0`` (highest cap on ``f2``,
 i.e. lowest ``f1``) to ``ncaps - 1`` (lowest cap on ``f2``). For each solution, the
-``output_objective`` table reports the value of the three built-in objective
-functions (``cost``, ``emission`` and ``construction_input``), regardless of
-which were selected as ``f1`` and ``f2``, and of the custom objective functions
-selected as ``f1`` or ``f2``.
+``output_objective`` table reports the value of the four built-in objective
+functions (``cost``, ``choice_score``, ``emission`` and ``construction_input``),
+regardless of which were selected as ``f1`` and ``f2``, and of the custom
+objective functions selected as ``f1`` or ``f2``.
 
 With ``save_storage_levels = true`` in the configuration file,
 ``output_storage_level`` holds the storage levels of each solution. With
 ``save_duals = true``, ``output_dual_variable`` holds the duals of each solution.
-They are the duals of the problem solved for that solution: the dual of
-``moo_f2_cap``, the cap on ``f2``, is the change of ``f1`` per unit of ``f2``
-(for cost × CO2, the marginal cost of abatement at that solution), and, when
+They are the duals of the problem solved for that solution, whose objective
+function is ``f1`` minus the small slack term of the method. If the cap on ``f2``
+is binding, the dual of ``moo_f2_cap`` is the change of ``f1`` per unit increase
+of the cap, i.e. the slope of the front at that solution, which is negative: for
+cost × CO2, the marginal cost of abatement is its opposite. If the cap is not
+binding (the slack is positive), the dual only reflects the slack term. When
 ``f1`` is ``cost``, the duals of the commodity balance constraints are the
 commodity prices under that cap. Duals need a solver that returns them (not
 ``appsi_highs``). Mixed-integer models (for example with ``discrete_capacity``
