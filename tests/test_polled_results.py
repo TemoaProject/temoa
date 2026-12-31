@@ -171,7 +171,8 @@ def test_write_polled_capacity_and_optional(tmp_path: Path) -> None:
     model, _ = _solve(config)
 
     with TableWriter(config) as writer:
-        results = ResultPoller(config, check_balance=True).poll(model)
+        results = ResultPoller(config).poll(model)
+        assert check_flow_balance(results.flows, model.tech_storage)
         results = dataclasses.replace(results, duals={'some_constraint': 2.0})
         writer.write_polled_capacity(results, iteration=1)
         writer.write_polled_optional(results, iteration=1)
