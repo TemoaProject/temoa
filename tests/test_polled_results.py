@@ -9,8 +9,9 @@ from typing import Any
 
 import pytest
 
+from temoa._internal.result_poller import ResultPoller, check_flow_balance, dual_values
 from temoa._internal.run_actions import build_instance, solve_instance
-from temoa._internal.table_writer import TableWriter, check_flow_balance, dual_values
+from temoa._internal.table_writer import TableWriter
 from temoa.core.config import TemoaConfig
 from temoa.core.modes import TemoaMode
 from temoa.data_io.hybrid_loader import HybridLoader
@@ -95,8 +96,8 @@ def test_polled_results_match_write_results(tmp_path: Path, db_name: str) -> Non
     model, _ = _solve(config)
 
     with TableWriter(config) as writer:
-        poller = pickle.loads(pickle.dumps(writer.result_poller()))
-        results = pickle.loads(pickle.dumps(poller(model)))
+        poller = pickle.loads(pickle.dumps(ResultPoller(config)))
+        results = pickle.loads(pickle.dumps(poller.poll(model)))
         assert results.duals is None
         writer.write_results(model, save_storage_levels=True, append=True, iteration=1)
         writer.write_polled_results(results, iteration=2)
@@ -115,7 +116,7 @@ def test_polled_duals_match_write_results(tmp_path: Path) -> None:
     model, solver_results = _solve(config, suffixes=['dual'])
 
     with TableWriter(config) as writer:
-        results = pickle.loads(pickle.dumps(writer.result_poller()(model)))
+        results = pickle.loads(pickle.dumps(ResultPoller(config).poll(model)))
         writer.write_dual_variables(solver_results, iteration=1)
         writer.write_polled_optional(results, iteration=2)
         expected = _rows(writer.connection, 'output_dual_variable', 'polled-1')
@@ -170,7 +171,7 @@ def test_write_polled_capacity_and_optional(tmp_path: Path) -> None:
     model, _ = _solve(config)
 
     with TableWriter(config) as writer:
-        results = writer.result_poller(check_balance=True)(model)
+        results = ResultPoller(config, check_balance=True).poll(model)
         results = dataclasses.replace(results, duals={'some_constraint': 2.0})
         writer.write_polled_capacity(results, iteration=1)
         writer.write_polled_optional(results, iteration=1)
@@ -181,8 +182,17 @@ def test_write_polled_capacity_and_optional(tmp_path: Path) -> None:
         ]
 
 
-def _failing_extractor(model: Any) -> Any:
-    raise RuntimeError('extraction failed')
+class _PollingExtractor:
+    def __init__(self, poller: ResultPoller) -> None:
+        self.poller = poller
+
+    def extract(self, model: Any) -> Any:
+        return self.poller.poll(model)
+
+
+class _FailingExtractor:
+    def extract(self, model: Any) -> Any:
+        raise RuntimeError('extraction failed')
 
 
 def _run_worker(config: TemoaConfig, extractor: Any) -> list[Any]:
@@ -211,10 +221,8 @@ def _run_worker(config: TemoaConfig, extractor: Any) -> list[Any]:
 
 def test_worker_extraction_in_process(tmp_path: Path) -> None:
     config = _config(tmp_path, 'utopia.sqlite', 'appsi_highs')
-    with TableWriter(config) as writer:
-        poller = writer.result_poller()
 
-    extracted = _run_worker(config, poller)
+    extracted = _run_worker(config, _PollingExtractor(ResultPoller(config)))
     assert len(extracted) == 1
     assert extracted[0].flows
 
@@ -222,4 +230,4 @@ def test_worker_extraction_in_process(tmp_path: Path) -> None:
     assert len(models) == 1
     assert hasattr(models[0], 'total_cost')
 
-    assert _run_worker(config, _failing_extractor) == []
+    assert _run_worker(config, _FailingExtractor()) == []

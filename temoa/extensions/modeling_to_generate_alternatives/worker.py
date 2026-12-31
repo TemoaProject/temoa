@@ -11,13 +11,11 @@ from logging import getLogger
 from multiprocessing import Queue
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pyomo.opt import SolverFactory, SolverResults, check_optimal_termination
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from temoa.core.model import TemoaModel
 
 verbose = False  # for T/S or monitoring...
@@ -25,6 +23,12 @@ verbose = False  # for T/S or monitoring...
 # Workers always start as new processes, as on Windows and macOS: forked (Linux before Python 3.14),
 # they inherit the state of the solvers already run by the main process, such as HiGHS threads.
 WORKER_CONTEXT = multiprocessing.get_context('spawn')
+
+
+class ResultExtractor(Protocol):
+    """Takes what a run mode needs out of a solved model, in the worker"""
+
+    def extract(self, model: TemoaModel) -> Any: ...
 
 
 class Worker(SpawnProcess):
@@ -36,8 +40,8 @@ class Worker(SpawnProcess):
     solver_name: str
     solver_options: dict[str, Any]
     solver_log_path: Path | None
-    result_extractor: Callable[[TemoaModel], Any] | None
-    _extractor_to_send: Callable[[TemoaModel], Any] | None
+    result_extractor: ResultExtractor | None
+    _extractor_to_send: ResultExtractor | None
     opt: Any
     log_root_name: str
     log_level: int
@@ -53,7 +57,7 @@ class Worker(SpawnProcess):
         solver_name: str = 'appsi_highs',
         solver_options: dict[str, Any] | None = None,
         solver_log_path: Path | None = None,
-        result_extractor: Callable[[TemoaModel], Any] | None = None,
+        result_extractor: ResultExtractor | None = None,
     ):
         super().__init__(daemon=True)
         self.worker_number = Worker.worker_idx
@@ -178,7 +182,7 @@ class Worker(SpawnProcess):
         if self.result_extractor is None:
             return model
         try:
-            return self.result_extractor(model)
+            return self.result_extractor.extract(model)
         except Exception as e:
             logger.warning(
                 'Worker %d failed to extract the results of model %s: %s',
