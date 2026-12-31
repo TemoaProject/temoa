@@ -31,6 +31,7 @@ from temoa.extensions.modeling_to_generate_near_pareto_alternatives.pareto_point
 from temoa.extensions.multi_objective_optimization.moo_sequencer import MooSequencer
 
 if TYPE_CHECKING:
+    from temoa._internal.result_poller import ResultPoller
     from temoa.core.config import TemoaConfig
     from temoa.core.model import TemoaModel
     from temoa.extensions.modeling_to_generate_alternatives.vector_manager import VectorManager
@@ -64,14 +65,20 @@ class MgpaResult(MgaResult):
     values: list[tuple[str, float]] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
 class MgpaResultExtractor(MgaResultExtractor):
     """Takes the objective values out of a solved alternative too"""
 
-    labels: tuple[str, ...] = ()
+    def __init__(
+        self,
+        poller: ResultPoller,
+        hull_terms: list[list[tuple[str, Any, float]]],
+        labels: list[str],
+    ) -> None:
+        super().__init__(poller, hull_terms)
+        self.labels = labels
 
-    def __call__(self, model: TemoaModel) -> MgpaResult:
-        result = super().__call__(model)
+    def extract(self, model: TemoaModel) -> MgpaResult:
+        result = super().extract(model)
         moo_values: Any = model.moo_values
         return MgpaResult(
             name=result.name,
@@ -88,9 +95,7 @@ class MgpaAlternativesSequencer(MgaSequencer):
 
     def result_extractor(self, vector_manager: VectorManager) -> MgpaResultExtractor:
         extractor = super().result_extractor(vector_manager)
-        return MgpaResultExtractor(
-            extractor.poller, extractor.hull_terms, tuple(self.objective_labels)
-        )
+        return MgpaResultExtractor(extractor.poller, extractor.hull_terms, self.objective_labels)
 
     def process_solve_results(self, result: MgaResult) -> None:
         super().process_solve_results(result)
