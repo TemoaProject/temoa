@@ -4,7 +4,6 @@ tool for writing outputs to database tables
 
 from __future__ import annotations
 
-import math
 import sqlite3
 import sys
 from collections import defaultdict
@@ -15,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 from pyomo.core import value
 
 from temoa._internal.exchange_tech_cost_ledger import CostType
+from temoa._internal.output_thresholds import resolve_output_threshold
+from temoa._internal.result_poller import check_flow_balance, dual_values
 from temoa._internal.table_data_puller import (
     EI,
     FI,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from pyomo.opt import SolverResults
 
     from temoa._internal.data_brick import DataBrick
+    from temoa._internal.result_poller import PolledResults
     from temoa.core.config import TemoaConfig
     from temoa.core.model import TemoaModel
     from temoa.extensions.monte_carlo.mc_run import ChangeRecord
@@ -66,13 +68,6 @@ OPTIONAL_OUTPUT_TABLES = [
     'output_unit_commitment',
 ]
 
-OUTPUT_THRESHOLD_DEFAULTS = {
-    'capacity': 1e-3,
-    'activity': 1e-3,
-    'emission': 1e-3,
-    'cost': 1e-2,
-}
-
 FLOW_SUMMARY_FILE_LOC = (
     resources.files('temoa.extensions.modeling_to_generate_alternatives')
     / 'make_flow_summary_table.sql'
@@ -100,10 +95,10 @@ class TableWriter:
             logger.exception('Failed to connect to output database: %s', config.output_database)
             sys.exit(-1)
 
-        self.output_threshold_capacity = self._resolve_output_threshold('capacity')
-        self.output_threshold_activity = self._resolve_output_threshold('activity')
-        self.output_threshold_emission = self._resolve_output_threshold('emission')
-        self.output_threshold_cost = self._resolve_output_threshold('cost')
+        self.output_threshold_capacity = resolve_output_threshold(config, 'capacity')
+        self.output_threshold_activity = resolve_output_threshold(config, 'activity')
+        self.output_threshold_emission = resolve_output_threshold(config, 'emission')
+        self.output_threshold_cost = resolve_output_threshold(config, 'cost')
         self.epsilon = min(
             self.output_threshold_capacity,
             self.output_threshold_activity,
@@ -247,36 +242,6 @@ class TableWriter:
 
         self.connection.executemany(query, rows_to_insert)
 
-    @staticmethod
-    def _validate_threshold(
-        threshold_name: str,
-        threshold_value: float | int | None,
-    ) -> float | None:
-        """Validate output threshold inputs and normalize to float."""
-        if threshold_value is None:
-            return None
-        numeric_value = float(threshold_value)
-        if not math.isfinite(numeric_value):
-            raise ValueError(f'Output threshold "{threshold_name}" must be finite')
-        if numeric_value < 0:
-            raise ValueError(f'Output threshold "{threshold_name}" must be non-negative')
-        return numeric_value
-
-    def _resolve_output_threshold(self, threshold_type: str) -> float:
-        """Resolve threshold: TOML config if set, else hardcoded default."""
-        if threshold_type not in OUTPUT_THRESHOLD_DEFAULTS:
-            raise ValueError(f'Unknown output threshold type: {threshold_type}')
-
-        toml_key = f'output_threshold_{threshold_type}'
-        toml_value = self._validate_threshold(
-            toml_key,
-            getattr(self.config, toml_key, None),
-        )
-        if toml_value is not None:
-            return toml_value
-
-        return OUTPUT_THRESHOLD_DEFAULTS[threshold_type]
-
     def write_results(
         self,
         model: TemoaModel,
@@ -341,6 +306,50 @@ class TableWriter:
             self._validate_foreign_keys()
             self.connection.commit()
 
+    def write_polled_capacity(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the capacity and unit commitment results polled by a ResultPoller"""
+        if not self.tech_sectors:
+            self._set_tech_sectors()
+        self._insert_capacity_results(results.capacity, iteration=iteration)
+        if results.unit_commitment is not None:
+            import temoa.extensions.unit_commitment.core.data_puller as uc_puller
+
+            uc_puller.write_uc_results(
+                model=None,
+                writer=self,
+                iteration=iteration,
+                epsilon=self.output_threshold_capacity,
+                results=results.unit_commitment,
+            )
+
+    def write_polled_results(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the capacity, emission, cost and flow results polled by a ResultPoller"""
+        try:
+            self.write_polled_capacity(results, iteration=iteration)
+            self.emission_register = results.emission_flows
+            self.write_emissions(iteration=iteration)
+            self._insert_cost_results(
+                regular_entries=results.regular_costs,
+                exchange_entries=results.exchange_costs,
+                emission_entries=results.emission_costs,
+                iteration=iteration,
+            )
+            self.flow_register = results.flows
+            self.write_flow_tables(iteration=iteration)
+            self.write_polled_optional(results, iteration=iteration)
+        finally:
+            self._validate_foreign_keys()
+            self.connection.commit()
+
+    def write_polled_optional(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the storage levels and duals polled by a ResultPoller, if they were asked for"""
+        if results.storage_levels is not None:
+            if not self.tech_sectors:
+                self._set_tech_sectors()
+            self._insert_storage_levels(results.storage_levels, iteration=iteration)
+        if results.duals is not None:
+            self._insert_dual_variables(results.duals, iteration=iteration)
+
     def write_mc_results(self, brick: DataBrick, iteration: int) -> None:
         try:
             if not self.tech_sectors:
@@ -401,10 +410,14 @@ class TableWriter:
     # -------------------------------------------------------------------------
 
     def write_storage_level(self, model: TemoaModel, iteration: int | None = None) -> None:
+        self._insert_storage_levels(poll_storage_level_results(model=model), iteration=iteration)
+
+    def _insert_storage_levels(
+        self, storage_levels: dict[Any, float], iteration: int | None
+    ) -> None:
         if self.tech_sectors is None:
             raise RuntimeError('tech sectors not available... code error')
 
-        storage_levels = poll_storage_level_results(model=model)
         scenario = self._get_scenario_name(iteration)
         unit_prop = self.unit_propagator
 
@@ -689,32 +702,7 @@ class TableWriter:
 
     def check_flow_balance(self, model: TemoaModel) -> bool:
         """Sanity check to ensure that the flow tables are balanced."""
-        flows = self.flow_register
-        all_good = True
-
-        for fi, flow_vals in flows.items():
-            if fi.t in model.tech_storage:
-                continue
-            if fi.i is None or fi.o is None:
-                continue
-
-            fin = flow_vals.get(FlowType.IN, 0)
-            fout = flow_vals.get(FlowType.OUT, 0)
-            flost = flow_vals.get(FlowType.LOST, 0)
-            fflex = flow_vals.get(FlowType.FLEX, 0)
-
-            delta = fin - fout - flost - fflex
-
-            # Check logic
-            if fin != 0:
-                if abs(delta / fin) > 0.02:
-                    all_good = False
-                    logger.warning('Flow imbalance > 2%% for %s: delta=%.2f', fi, delta)
-            elif abs(delta) > 0.02:
-                all_good = False
-                logger.warning('Flow imbalance (zero input) for %s: delta=%.2f', fi, delta)
-
-        return all_good
+        return check_flow_balance(self.flow_register, model.tech_storage)
 
     def calculate_flows(self, model: TemoaModel) -> dict[FI, dict[FlowType, float]]:
         return poll_flow_results(model, self.output_threshold_activity)
@@ -807,16 +795,17 @@ class TableWriter:
         self.connection.commit()
 
     def write_dual_variables(self, results: SolverResults, iteration: int | None = None) -> None:
-        scenario = self._get_scenario_name(iteration)
-        constraint_data = results['Solution'].Constraint.items()
+        self._insert_dual_variables(dual_values(results), iteration=iteration)
 
+    def _insert_dual_variables(self, duals: dict[str, float], iteration: int | None) -> None:
+        scenario = self._get_scenario_name(iteration)
         records = [
             {
                 'scenario': scenario,
                 'constraint_name': name,
-                'dual': data['Dual'],
+                'dual': dual,
             }
-            for name, data in constraint_data
+            for name, dual in duals.items()
         ]
         self._bulk_insert('output_dual_variable', records)
         self.connection.commit()
