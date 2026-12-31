@@ -159,7 +159,7 @@ Outputs
   ``1`` to ``iteration_limit``.
 
 For every solution and alternative, the ``output_objective`` table reports the
-values of the three built-in objective functions and of the custom objective
+values of the four built-in objective functions and of the custom objective
 functions selected as ``f1`` or ``f2``. Capacities, flows, costs and emissions
 are saved in the standard output tables. With ``save_storage_levels = true``,
 the storage levels of every solution and alternative are saved too. With
