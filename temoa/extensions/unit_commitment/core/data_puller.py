@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 from pyomo.environ import quicksum, value
 
 from temoa._internal.exchange_tech_cost_ledger import CostType, ExchangeTechCostLedger
+from temoa._internal.table_data_puller import UC_STARTUP_INPUT
 from temoa.components import costs
 from temoa.extensions.unit_commitment.components import startup
 from temoa.types.model_types import EI, FI, FlowType
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from temoa._internal.table_writer import TableWriter
     from temoa.core.model import TemoaModel
     from temoa.extensions.unit_commitment.core.model import UnitCommitmentModel
-    from temoa.types import Commodity, Period, Region, Season, Technology, TimeOfDay, Vintage
+    from temoa.types import Period, Region, Season, Technology, TimeOfDay, Vintage
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +53,20 @@ def poll_commitment_results(model: TemoaModel) -> dict[UCI, tuple[float, float, 
 
 
 def write_uc_results(
-    model: TemoaModel,
+    model: TemoaModel | None,
     writer: TableWriter,
     iteration: int | None,
     epsilon: float = 1e-5,
     append: bool = False,
+    results: dict[UCI, tuple[float, float, float]] | None = None,
 ) -> None:
     if writer.tech_sectors is None:
         raise RuntimeError('Missing tech_sectors')
 
-    results = poll_commitment_results(model)
+    if results is None:
+        if model is None:
+            raise ValueError('write_uc_results needs a model or the polled results')
+        results = poll_commitment_results(model)
     scenario = writer._get_scenario_name(iteration)
     unit_prop = writer.unit_propagator
     records = []
@@ -106,7 +111,7 @@ def poll_startup_input_results(
     model = cast('UnitCommitmentModel', model)
 
     keys = {
-        FI(r, p, s, d, i, t, v, cast('Commodity', None))
+        FI(r, p, s, d, i, t, v, UC_STARTUP_INPUT)
         for r, i, t in model.uc_startup_input.sparse_keys()
         for p in model.time_optimize
         for v in model.process_vintages.get((r, p, t), [])

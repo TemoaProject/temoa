@@ -4,7 +4,7 @@ tool for writing outputs to database tables
 
 from __future__ import annotations
 
-import math
+import re
 import sqlite3
 import sys
 from collections import defaultdict
@@ -15,9 +15,14 @@ from typing import TYPE_CHECKING, Any
 from pyomo.core import value
 
 from temoa._internal.exchange_tech_cost_ledger import CostType
+from temoa._internal.output_thresholds import resolve_output_threshold
+from temoa._internal.result_poller import check_flow_balance, dual_values
 from temoa._internal.table_data_puller import (
+    CONSTRUCTION_INPUT,
     EI,
+    END_OF_LIFE_OUTPUT,
     FI,
+    UC_STARTUP_INPUT,
     CapData,
     FlowType,
     poll_capacity_results,
@@ -27,6 +32,7 @@ from temoa._internal.table_data_puller import (
     poll_objective,
     poll_storage_level_results,
 )
+from temoa.core.flows_indexing import ANNUAL_TIME_SLICE, FlowsIndexing
 from temoa.core.modes import TemoaMode
 
 if TYPE_CHECKING:
@@ -37,6 +43,7 @@ if TYPE_CHECKING:
     from pyomo.opt import SolverResults
 
     from temoa._internal.data_brick import DataBrick
+    from temoa._internal.result_poller import PolledResults
     from temoa.core.config import TemoaConfig
     from temoa.core.model import TemoaModel
     from temoa.extensions.monte_carlo.mc_run import ChangeRecord
@@ -66,18 +73,23 @@ OPTIONAL_OUTPUT_TABLES = [
     'output_unit_commitment',
 ]
 
-OUTPUT_THRESHOLD_DEFAULTS = {
-    'capacity': 1e-3,
-    'activity': 1e-3,
-    'emission': 1e-3,
-    'cost': 1e-2,
+FLOW_TABLES = ('output_flow_in', 'output_flow_out', 'output_curtailment')
+
+PLACEHOLDERS: dict[str, frozenset[str]] = {
+    'season': frozenset({ANNUAL_TIME_SLICE}),
+    'tod': frozenset({ANNUAL_TIME_SLICE}),
+    'input_comm': frozenset({END_OF_LIFE_OUTPUT}),
+    'output_comm': frozenset({CONSTRUCTION_INPUT, UC_STARTUP_INPUT}),
 }
 
-FLOW_SUMMARY_FILE_LOC = (
-    resources.files('temoa.extensions.modeling_to_generate_alternatives')
-    / 'make_flow_summary_table.sql'
-)
 MC_TWEAKS_FILE_LOC = resources.files('temoa.extensions.monte_carlo') / 'make_deltas_table.sql'
+
+
+def _foreign_key_columns(con: sqlite3.Connection, table: str) -> set[str]:
+    return {
+        column
+        for _, _, _, column, *_ in con.execute(f'PRAGMA foreign_key_list({table})').fetchall()
+    }
 
 
 class TableWriter:
@@ -100,10 +112,10 @@ class TableWriter:
             logger.exception('Failed to connect to output database: %s', config.output_database)
             sys.exit(-1)
 
-        self.output_threshold_capacity = self._resolve_output_threshold('capacity')
-        self.output_threshold_activity = self._resolve_output_threshold('activity')
-        self.output_threshold_emission = self._resolve_output_threshold('emission')
-        self.output_threshold_cost = self._resolve_output_threshold('cost')
+        self.output_threshold_capacity = resolve_output_threshold(config, 'capacity')
+        self.output_threshold_activity = resolve_output_threshold(config, 'activity')
+        self.output_threshold_emission = resolve_output_threshold(config, 'emission')
+        self.output_threshold_cost = resolve_output_threshold(config, 'cost')
         self.epsilon = min(
             self.output_threshold_capacity,
             self.output_threshold_activity,
@@ -201,6 +213,68 @@ class TableWriter:
         except sqlite3.Error as _:
             logger.exception('Error during foreign key validation')
 
+    def _drop_placeholder_foreign_keys(self, table: str, records: list[dict[str, Any]]) -> None:
+        """
+        Remove the foreign keys of the columns of a flow table that would be violated by a
+        placeholder in the records about to be written (e.g. the "annual" season and tod, or the
+        "construction_input" output commodity).  The table is rebuilt the first time it receives
+        such records, and keeps its other foreign keys.
+        """
+        placeholders = {
+            column: names
+            for column, names in PLACEHOLDERS.items()
+            if self.config.flows_indexing != FlowsIndexing.TIME_SLICED
+            or column not in ('season', 'tod')
+        }
+        columns = sorted(
+            column
+            for column in _foreign_key_columns(self.connection, table) & placeholders.keys()
+            if any(row[column] in placeholders[column] for row in records)
+        )
+        if not columns:
+            return
+        ddl = self.connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()[0]
+        for column in columns:
+            ddl, found = re.subn(
+                rf'(\b{column}\s+TEXT)\s+REFERENCES\s+\w+\s*\(\s*\w+\s*\)', r'\1', ddl
+            )
+            if not found:
+                logger.warning(
+                    'Unable to remove the foreign key of column %s of table %s.  The placeholders '
+                    'written to it will be reported as foreign key violations.',
+                    column,
+                    table,
+                )
+                return
+        self._rebuild_table(table, ddl)
+        self.connection.commit()
+        logger.info('Removed the foreign keys of columns %s of table %s', columns, table)
+
+    def _rebuild_table(self, table: str, ddl: str) -> None:
+        new_table = f'{table}_new'
+        old_columns = [row[1] for row in self.connection.execute(f'PRAGMA table_info({table})')]
+        self.connection.execute('SAVEPOINT rebuild_table')
+        try:
+            self.connection.execute(f'DROP TABLE IF EXISTS {new_table}')
+            self.connection.execute(ddl.replace(table, new_table, 1))
+            new_columns = {
+                row[1] for row in self.connection.execute(f'PRAGMA table_info({new_table})')
+            }
+            columns = ', '.join(c for c in old_columns if c in new_columns)
+            self.connection.execute(
+                f'INSERT INTO {new_table} ({columns}) SELECT {columns} FROM {table}'
+            )
+            self.connection.execute(f'DROP TABLE {table}')
+            self.connection.execute(f'ALTER TABLE {new_table} RENAME TO {table}')
+        except sqlite3.Error:
+            self.connection.execute('ROLLBACK TO rebuild_table')
+            self.connection.execute('RELEASE rebuild_table')
+            raise
+        self.connection.execute('RELEASE rebuild_table')
+        self._table_columns_cache.pop(table, None)
+
     def _get_table_columns(self, table_name: str) -> set[str]:
         """Returns a set of column names for the given table."""
         if table_name not in self._table_columns_cache:
@@ -246,36 +320,6 @@ class TableWriter:
             rows_to_insert.append(tuple(rec[col] for col in target_columns))
 
         self.connection.executemany(query, rows_to_insert)
-
-    @staticmethod
-    def _validate_threshold(
-        threshold_name: str,
-        threshold_value: float | int | None,
-    ) -> float | None:
-        """Validate output threshold inputs and normalize to float."""
-        if threshold_value is None:
-            return None
-        numeric_value = float(threshold_value)
-        if not math.isfinite(numeric_value):
-            raise ValueError(f'Output threshold "{threshold_name}" must be finite')
-        if numeric_value < 0:
-            raise ValueError(f'Output threshold "{threshold_name}" must be non-negative')
-        return numeric_value
-
-    def _resolve_output_threshold(self, threshold_type: str) -> float:
-        """Resolve threshold: TOML config if set, else hardcoded default."""
-        if threshold_type not in OUTPUT_THRESHOLD_DEFAULTS:
-            raise ValueError(f'Unknown output threshold type: {threshold_type}')
-
-        toml_key = f'output_threshold_{threshold_type}'
-        toml_value = self._validate_threshold(
-            toml_key,
-            getattr(self.config, toml_key, None),
-        )
-        if toml_value is not None:
-            return toml_value
-
-        return OUTPUT_THRESHOLD_DEFAULTS[threshold_type]
 
     def write_results(
         self,
@@ -341,6 +385,50 @@ class TableWriter:
             self._validate_foreign_keys()
             self.connection.commit()
 
+    def write_polled_capacity(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the capacity and unit commitment results polled by a ResultPoller"""
+        if not self.tech_sectors:
+            self._set_tech_sectors()
+        self._insert_capacity_results(results.capacity, iteration=iteration)
+        if results.unit_commitment is not None:
+            import temoa.extensions.unit_commitment.core.data_puller as uc_puller
+
+            uc_puller.write_uc_results(
+                model=None,
+                writer=self,
+                iteration=iteration,
+                epsilon=self.output_threshold_capacity,
+                results=results.unit_commitment,
+            )
+
+    def write_polled_results(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the capacity, emission, cost and flow results polled by a ResultPoller"""
+        try:
+            self.write_polled_capacity(results, iteration=iteration)
+            self.emission_register = results.emission_flows
+            self.write_emissions(iteration=iteration)
+            self._insert_cost_results(
+                regular_entries=results.regular_costs,
+                exchange_entries=results.exchange_costs,
+                emission_entries=results.emission_costs,
+                iteration=iteration,
+            )
+            self.flow_register = results.flows
+            self.write_flow_tables(iteration=iteration)
+            self.write_polled_optional(results, iteration=iteration)
+        finally:
+            self._validate_foreign_keys()
+            self.connection.commit()
+
+    def write_polled_optional(self, results: PolledResults, iteration: int | None = None) -> None:
+        """Write the storage levels and duals polled by a ResultPoller, if they were asked for"""
+        if results.storage_levels is not None:
+            if not self.tech_sectors:
+                self._set_tech_sectors()
+            self._insert_storage_levels(results.storage_levels, iteration=iteration)
+        if results.duals is not None:
+            self._insert_dual_variables(results.duals, iteration=iteration)
+
     def write_mc_results(self, brick: DataBrick, iteration: int) -> None:
         try:
             if not self.tech_sectors:
@@ -351,7 +439,8 @@ class TableWriter:
             self.write_emissions(iteration=iteration)
 
             self._insert_capacity_results(brick.capacity_data, iteration=iteration)
-            self._insert_summary_flow_results(flow_data=brick.flow_data, iteration=iteration)
+            self.flow_register = brick.flow_data
+            self.write_flow_tables(iteration=iteration)
             self._insert_cost_results(
                 regular_entries=brick.cost_data,
                 exchange_entries=brick.exchange_cost_data,
@@ -401,10 +490,14 @@ class TableWriter:
     # -------------------------------------------------------------------------
 
     def write_storage_level(self, model: TemoaModel, iteration: int | None = None) -> None:
+        self._insert_storage_levels(poll_storage_level_results(model=model), iteration=iteration)
+
+    def _insert_storage_levels(
+        self, storage_levels: dict[Any, float], iteration: int | None
+    ) -> None:
         if self.tech_sectors is None:
             raise RuntimeError('tech sectors not available... code error')
 
-        storage_levels = poll_storage_level_results(model=model)
         scenario = self._get_scenario_name(iteration)
         unit_prop = self.unit_propagator
 
@@ -560,13 +653,10 @@ class TableWriter:
         self.connection.commit()
 
     def write_flow_tables(self, iteration: int | None = None) -> None:
-        if not self.tech_sectors or not self.flow_register:
-            raise RuntimeError('Dependencies missing (tech_sectors or flow_register)')
+        if not self.tech_sectors:
+            raise RuntimeError('Dependencies missing (tech_sectors)')
 
         scenario = self._get_scenario_name(iteration)
-
-        # Structure to hold list of dicts for each table type
-        table_data: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
 
         map_flow_to_table = {
             FlowType.OUT: 'output_flow_out',
@@ -575,40 +665,46 @@ class TableWriter:
             FlowType.FLEX: 'output_curtailment',
         }
 
+        entries: defaultdict[tuple[Any, ...], float] = defaultdict(float)
         for fi, flows in self.flow_register.items():
-            sector = self.tech_sectors.get(fi.t)
-
             for flow_type, val in flows.items():
-                if abs(val) < self.output_threshold_activity:
-                    continue
-
                 table_name = map_flow_to_table.get(flow_type)
                 if not table_name:
                     continue
+                pooled_type = FlowType.CURTAIL if flow_type == FlowType.FLEX else flow_type
+                entries[(table_name, pooled_type, *fi)] += val
 
-                row: dict[str, Any] = {
-                    'scenario': scenario,
-                    'region': fi.r,
-                    'sector': sector,
-                    'period': fi.p,
-                    'season': fi.s,
-                    'tod': fi.d,
-                    'input_comm': fi.i,
-                    'tech': fi.t,
-                    'vintage': fi.v,
-                    'output_comm': fi.o,
-                    'units': self._get_flow_units(flow_type, fi.i, fi.o),
-                }
+        # Structure to hold list of dicts for each table type
+        table_data: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
 
-                # Assign value to correct column name based on table/type
-                if table_name == 'output_curtailment':
-                    row['curtailment'] = val
-                else:
-                    row['flow'] = val
+        for (table_name, flow_type, r, p, s, d, i, t, v, o), val in entries.items():
+            if abs(val) < self.output_threshold_activity:
+                continue
 
-                table_data[table_name].append(row)
+            row: dict[str, Any] = {
+                'scenario': scenario,
+                'region': r,
+                'sector': self.tech_sectors.get(t),
+                'period': p,
+                'season': s,
+                'tod': d,
+                'input_comm': i,
+                'tech': t,
+                'vintage': v,
+                'output_comm': o,
+                'units': self._get_flow_units(flow_type, i, o),
+            }
+
+            # Assign value to correct column name based on table/type
+            if table_name == 'output_curtailment':
+                row['curtailment'] = val
+            else:
+                row['flow'] = val
+
+            table_data[table_name].append(row)
 
         for table_name, records in table_data.items():
+            self._drop_placeholder_foreign_keys(table_name, records)
             self._bulk_insert(table_name, records)
 
         self.connection.commit()
@@ -641,83 +737,14 @@ class TableWriter:
             return unit_prop.get_flow_out_units(output_comm)
         return None
 
-    def write_summary_flow(self, model: TemoaModel, iteration: int | None = None) -> None:
-        flow_data = self.calculate_flows(model=model)
-        self._insert_summary_flow_results(flow_data=flow_data, iteration=iteration)
-
-    def _insert_summary_flow_results(
-        self, flow_data: dict[FI, dict[FlowType, float]], iteration: int | None
-    ) -> None:
-        if self.tech_sectors is None:
-            raise RuntimeError('tech sectors not available... code error')
-
-        scenario = self._get_scenario_name(iteration)
-        self.flow_register = flow_data
-
-        # Aggregate flows (sum across seasons/time of day)
-        output_flows: defaultdict[
-            tuple[str, Period, str | None, Technology, Vintage, str | None], float
-        ] = defaultdict(float)
-
-        for fi, flows in self.flow_register.items():
-            val = flows.get(FlowType.OUT)
-            if val:
-                key = (fi.r, fi.p, fi.i, fi.t, fi.v, fi.o)
-                output_flows[key] += val
-
-        records = []
-        for (r, p, i, t, v, o), val in output_flows.items():
-            if abs(val) < self.output_threshold_activity:
-                continue
-            records.append(
-                {
-                    'scenario': scenario,
-                    'region': r,
-                    'sector': self.tech_sectors.get(t),
-                    'period': p,
-                    'input_comm': i,
-                    'tech': t,
-                    'vintage': v,
-                    'output_comm': o,
-                    'flow': val,
-                    'units': None,
-                }
-            )
-
-        self._bulk_insert('output_flow_out_summary', records)
-        self.connection.commit()
-
     def check_flow_balance(self, model: TemoaModel) -> bool:
         """Sanity check to ensure that the flow tables are balanced."""
-        flows = self.flow_register
-        all_good = True
-
-        for fi, flow_vals in flows.items():
-            if fi.t in model.tech_storage:
-                continue
-            if fi.i is None or fi.o is None:
-                continue
-
-            fin = flow_vals.get(FlowType.IN, 0)
-            fout = flow_vals.get(FlowType.OUT, 0)
-            flost = flow_vals.get(FlowType.LOST, 0)
-            fflex = flow_vals.get(FlowType.FLEX, 0)
-
-            delta = fin - fout - flost - fflex
-
-            # Check logic
-            if fin != 0:
-                if abs(delta / fin) > 0.02:
-                    all_good = False
-                    logger.warning('Flow imbalance > 2%% for %s: delta=%.2f', fi, delta)
-            elif abs(delta) > 0.02:
-                all_good = False
-                logger.warning('Flow imbalance (zero input) for %s: delta=%.2f', fi, delta)
-
-        return all_good
+        return check_flow_balance(self.flow_register, model.tech_storage)
 
     def calculate_flows(self, model: TemoaModel) -> dict[FI, dict[FlowType, float]]:
-        return poll_flow_results(model, self.output_threshold_activity)
+        return poll_flow_results(
+            model, self.output_threshold_activity, flows_indexing=self.config.flows_indexing
+        )
 
     def write_costs(
         self,
@@ -807,16 +834,17 @@ class TableWriter:
         self.connection.commit()
 
     def write_dual_variables(self, results: SolverResults, iteration: int | None = None) -> None:
-        scenario = self._get_scenario_name(iteration)
-        constraint_data = results['Solution'].Constraint.items()
+        self._insert_dual_variables(dual_values(results), iteration=iteration)
 
+    def _insert_dual_variables(self, duals: dict[str, float], iteration: int | None) -> None:
+        scenario = self._get_scenario_name(iteration)
         records = [
             {
                 'scenario': scenario,
                 'constraint_name': name,
-                'dual': data['Dual'],
+                'dual': dual,
             }
-            for name, data in constraint_data
+            for name, dual in duals.items()
         ]
         self._bulk_insert('output_dual_variable', records)
         self.connection.commit()
@@ -849,9 +877,6 @@ class TableWriter:
 
         self.connection.executescript(sql_commands)
         self.connection.commit()
-
-    def make_summary_flow_table(self) -> None:
-        self.execute_script(FLOW_SUMMARY_FILE_LOC)
 
     def make_mc_tweaks_table(self) -> None:
         self.execute_script(MC_TWEAKS_FILE_LOC)
