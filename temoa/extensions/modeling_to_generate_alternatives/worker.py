@@ -13,14 +13,14 @@ from logging import getLogger
 from multiprocessing import Queue
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from pyomo.core import Objective, quicksum
 from pyomo.opt import SolverFactory, SolverResults, check_optimal_termination
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from temoa.core.model import TemoaModel
 
@@ -51,6 +51,12 @@ def set_objective(model: Any, variables: Sequence[Any], coefficients: np.ndarray
     )
 
 
+class ResultExtractor(Protocol):
+    """Takes what a run mode needs out of a solved model, in the worker"""
+
+    def extract(self, model: TemoaModel) -> Any: ...
+
+
 class Worker(SpawnProcess):
     worker_idx: int = 1
     worker_number: int
@@ -60,8 +66,8 @@ class Worker(SpawnProcess):
     solver_name: str
     solver_options: dict[str, Any]
     solver_log_path: Path | None
-    result_extractor: Callable[[TemoaModel], Any] | None
-    _extractor_to_send: Callable[[TemoaModel], Any] | None
+    result_extractor: ResultExtractor | None
+    _extractor_to_send: ResultExtractor | None
     opt: Any
     log_root_name: str
     log_level: int
@@ -77,7 +83,7 @@ class Worker(SpawnProcess):
         solver_name: str = 'appsi_highs',
         solver_options: dict[str, Any] | None = None,
         solver_log_path: Path | None = None,
-        result_extractor: Callable[[TemoaModel], Any] | None = None,
+        result_extractor: ResultExtractor | None = None,
         base_model: bytes | None = None,
         objective_terms: Sequence[tuple[str, Any, float]] | None = None,
     ):
@@ -232,7 +238,7 @@ class Worker(SpawnProcess):
         if self.result_extractor is None:
             return model
         try:
-            return self.result_extractor(model)
+            return self.result_extractor.extract(model)
         except Exception as e:
             logger.warning(
                 'Worker %d failed to extract the results of model %s: %s',

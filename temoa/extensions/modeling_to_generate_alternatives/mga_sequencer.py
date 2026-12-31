@@ -31,8 +31,9 @@ if TYPE_CHECKING:
 import pyomo.environ as pyo
 from pyomo.opt import check_optimal_termination
 
+from temoa._internal.result_poller import PolledResults, ResultPoller
 from temoa._internal.run_actions import build_instance
-from temoa._internal.table_writer import PolledResults, ResultPoller, TableWriter
+from temoa._internal.table_writer import TableWriter
 from temoa.components.costs import total_cost_rule
 from temoa.core.solver_spec import (
     mode_solver_options,
@@ -72,18 +73,20 @@ class MgaResult:
     results: PolledResults
 
 
-@dataclasses.dataclass(frozen=True)
 class MgaResultExtractor:
     """Takes the hull point and the results out of a solved alternative, in the worker"""
 
-    poller: ResultPoller
-    hull_terms: list[list[tuple[str, Any, float]]]
+    def __init__(
+        self, poller: ResultPoller, hull_terms: list[list[tuple[str, Any, float]]]
+    ) -> None:
+        self.poller = poller
+        self.hull_terms = hull_terms
 
-    def __call__(self, model: TemoaModel) -> MgaResult:
+    def extract(self, model: TemoaModel) -> MgaResult:
         return MgaResult(
             name=model.name,
             hull_point=hull_point(model, self.hull_terms),
-            results=self.poller(model),
+            results=self.poller.poll(model),
         )
 
 
@@ -430,7 +433,7 @@ class MgaSequencer:
         )
 
     def result_extractor(self, vector_manager: VectorManager) -> MgaResultExtractor:
-        return MgaResultExtractor(self.writer.result_poller(), vector_manager.hull_point_terms())
+        return MgaResultExtractor(ResultPoller(self.config), vector_manager.hull_point_terms())
 
     def handle_worker_result(self, result: MgaResult | str, vector_manager: VectorManager) -> None:
         if isinstance(result, str):
