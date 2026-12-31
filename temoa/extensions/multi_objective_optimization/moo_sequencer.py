@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any, cast
 import pyomo.environ as pyo
 from pyomo.opt import check_optimal_termination
 
+from temoa._internal.result_poller import PolledResults, ResultPoller
 from temoa._internal.run_actions import build_instance, solve_instance
-from temoa._internal.table_writer import PolledResults, ResultPoller, TableWriter
+from temoa._internal.table_writer import TableWriter
 from temoa.core.solver_spec import (
     mode_solver_options,
     read_options_file,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
 
     from temoa.core.config import TemoaConfig
     from temoa.core.model import TemoaModel
+    from temoa.types.core_types import Commodity
 
 logger = getLogger(__name__)
 
@@ -76,13 +78,14 @@ solver_options_path = (
 )
 
 
-def _label_list(raw: object, option: str) -> list[str]:
+def _commodity_list(raw: object, option: str) -> list[Commodity]:
+    """The commodities of an option of the config, which can be missing, a name or a list"""
     if raw is None:
         return []
     if isinstance(raw, str):
-        return [raw]
+        return [cast('Commodity', raw)]
     if isinstance(raw, (list, tuple)) and all(isinstance(item, str) for item in raw):
-        return list(raw)
+        return [cast('Commodity', item) for item in raw]
     raise ValueError(f'MOO option {option} must be a list of commodity names')
 
 
@@ -95,24 +98,31 @@ class MooResult:
     results: PolledResults
 
 
-@dataclass(frozen=True)
 class MooResultExtractor:
     """Takes the objective values and the results out of a solved Pareto point, in the worker"""
 
-    poller: ResultPoller
-    labels: tuple[str, ...]
+    def __init__(self, poller: ResultPoller, labels: list[str]) -> None:
+        self.poller = poller
+        self.labels = labels
 
-    def __call__(self, model: TemoaModel) -> MooResult:
+    def extract(self, model: TemoaModel) -> MooResult:
         moo_values: Any = model.moo_values
         return MooResult(
             name=model.name,
             values=[(label, float(pyo.value(moo_values[label]))) for label in self.labels],
-            results=self.poller(model),
+            results=self.poller.poll(model),
         )
 
 
 class MooSequencer:
     def __init__(self, config: TemoaConfig, inputs: dict[str, Any] | None = None):
+        """
+        Args:
+            config: The config of the run.
+            inputs: The MOO options, for run modes that extend this one and have their own section
+                of the config.  If None, those of the [MOO] section, which can be missing: every
+                option has a default.
+        """
         if not config.input_database == config.output_database:
             raise NotImplementedError('MOO assumes input and output databases are same')
         self.con = sqlite3.connect(config.input_database)
@@ -124,10 +134,18 @@ class MooSequencer:
             config.save_excel = False
         self.config = config
 
-        moo_inputs: dict[str, Any] = dict(config.moo_inputs or {}) if inputs is None else inputs
-        self.custom_weights: dict[str, CustomObjectiveWeights] = {}
-        self.f1 = self._objective_label(moo_inputs.get('f1', 'cost'))
-        self.f2 = self._objective_label(moo_inputs.get('f2', 'emission'))
+        moo_inputs: dict[str, Any]
+        if inputs is not None:
+            moo_inputs = inputs
+        elif config.moo_inputs is not None:
+            moo_inputs = dict(config.moo_inputs)
+        else:
+            moo_inputs = {}
+
+        self.f1_type = self._objective_type(moo_inputs.get('f1', MooObjective.COST.name))
+        self.f2_type = self._objective_type(moo_inputs.get('f2', MooObjective.EMISSION.name))
+        self.f1 = self._objective_name(self.f1_type)
+        self.f2 = self._objective_name(self.f2_type)
         if self.f1 == self.f2:
             raise ValueError('MOO objectives f1 and f2 must be different')
         self.ncaps = int(moo_inputs.get('ncaps', 11))
@@ -136,10 +154,10 @@ class MooSequencer:
         self.slack_weight = float(moo_inputs.get('c', 1e-4))
         if not math.isfinite(self.slack_weight) or self.slack_weight < 0:
             raise ValueError('MOO option c must be a finite non-negative number')
-        self.emission_commodities = _label_list(
+        self.emission_commodities = _commodity_list(
             moo_inputs.get('emission_commodities'), 'emission_commodities'
         )
-        self.construction_input_commodities = _label_list(
+        self.construction_input_commodities = _commodity_list(
             moo_inputs.get('construction_input_commodities'), 'construction_input_commodities'
         )
         logger.info(
@@ -170,15 +188,21 @@ class MooSequencer:
         self.writer = TableWriter(self.config)
         self.writer.clear_scenario()
         self.solve_count = 0
-        self._keep_duals: bool | None = None
+        self.keep_duals = False
 
-    def _objective_label(self, raw: object) -> str:
-        label = str(raw).strip()
-        builtin = {objective.value for objective in MooObjective}
-        if label.lower() in builtin:
-            return label.lower()
-        self.custom_weights[label] = load_custom_objective_weights(self.con, label)
-        return label
+    def _objective_type(self, option: object) -> MooObjective | CustomObjectiveWeights:
+        """The built-in objective type named by f1 or f2, else the custom one of the database"""
+        name = str(option).strip()
+        if name.upper() in MooObjective.__members__:
+            return MooObjective[name.upper()]
+        return load_custom_objective_weights(self.con, name)
+
+    @staticmethod
+    def _objective_name(objective_type: MooObjective | CustomObjectiveWeights) -> str:
+        """The name of an objective function in the logs and in the output tables"""
+        if isinstance(objective_type, MooObjective):
+            return objective_type.value
+        return objective_type.name
 
     def start(self) -> None:
         """Run the sequencer"""
@@ -189,11 +213,17 @@ class MooSequencer:
         # 4. Solve for each cap on f2 and record the results
         try:
             instance = self.build_model()
-            self.solve_points(instance, dict(enumerate(reversed(self.find_caps(instance)))))
+            caps = self.find_caps(instance)
+            caps_from_lowest_f1 = reversed(caps)
+            self.solve_points(instance, dict(enumerate(caps_from_lowest_f1)))
         finally:
             self.close()
 
     def build_model(self) -> TemoaModel:
+        """
+        Build the model of the run without its cost objective, and with the expressions of all the
+        objective functions (moo_values) and the slack variable of the method (moo_slack).
+        """
         # 1. Load data
         hybrid_loader = HybridLoader(db_connection=self.con, config=self.config)
         data_portal: DataPortal = hybrid_loader.load_data_portal(myopic_index=None)
@@ -211,16 +241,17 @@ class MooSequencer:
         # 2. Set up the objective function expressions
         instance.del_component(instance.total_cost)
         expressions = {
-            objective.value: objective_expression(
+            objective_type.value: objective_expression(
                 instance,
-                objective,
+                objective_type,
                 emission_commodities=self.emission_commodities,
                 construction_input_commodities=self.construction_input_commodities,
             )
-            for objective in MooObjective
+            for objective_type in MooObjective
         }
-        for label, weights in self.custom_weights.items():
-            expressions[label] = custom_objective_expression(instance, weights)
+        for custom in (self.f1_type, self.f2_type):
+            if isinstance(custom, CustomObjectiveWeights):
+                expressions[custom.name] = custom_objective_expression(instance, custom)
         for label in (self.f1, self.f2):
             if not hasattr(expressions[label], 'is_expression_type'):
                 msg = f'Construction of the MOO objective {label} failed to locate any variables.'
@@ -229,9 +260,23 @@ class MooSequencer:
         self.labels = list(expressions)
         instance.moo_values = pyo.Expression(self.labels, initialize=expressions)
         instance.moo_slack = pyo.Var(domain=pyo.NonNegativeReals, initialize=0)
+        self.keep_duals = self._can_keep_duals(instance)
         return instance
 
     def find_caps(self, instance: TemoaModel) -> list[float]:
+        """Find the caps on f2 that define the Pareto optimal solutions of the front.
+
+        Three solves find the ends of the front: the lowest f1, the lowest f2, and the lowest f2
+        that keeps f1 at its lowest value.  The caps are evenly spaced between the two values of
+        f2, and minimizing f1 under each of them gives one Pareto optimal solution.
+
+        Args:
+            instance: The model built by build_model().
+
+        Returns:
+            The ncaps caps on f2, in increasing order: the first is the lowest f2 and the last the
+            value of f2 at the lowest f1.
+        """
         f1_expr = instance.moo_values[self.f1]
         f2_expr = instance.moo_values[self.f2]
 
@@ -281,21 +326,19 @@ class MooSequencer:
         self.f2_range = f2_highest - f2_lowest
         return caps
 
-    def keep_duals(self, instance: TemoaModel) -> bool:
+    def _can_keep_duals(self, instance: TemoaModel) -> bool:
         """
         Whether the solutions keep the dual suffix: only with save_duals, and not for mixed-integer
         models, for which some solvers (e.g. appsi_highs) fail when asked for duals
         """
-        if self._keep_duals is None:
-            integer = any(
-                not var.is_continuous() for var in instance.component_data_objects(pyo.Var)
+        if not self.config.save_duals:
+            return False
+        if any(not var.is_continuous() for var in instance.component_data_objects(pyo.Var)):
+            logger.warning(
+                'The MOO model has integer variables: the solutions are written without duals.'
             )
-            self._keep_duals = self.config.save_duals and not integer
-            if self.config.save_duals and integer:
-                logger.warning(
-                    'The MOO model has integer variables: the solutions are written without duals.'
-                )
-        return self._keep_duals
+            return False
+        return True
 
     def point_instance(self, instance: TemoaModel, iteration: int, cap: float) -> TemoaModel:
         """A copy of the instance that computes the Pareto optimal solution at a cap on f2"""
@@ -313,7 +356,7 @@ class MooSequencer:
         finally:
             instance.del_component(model.moo_f2_cap)
             instance.del_component(model.moo_objective)
-        if not self.keep_duals(instance) and point.component('dual') is not None:
+        if not self.keep_duals and point.component('dual') is not None:
             point.del_component('dual')
         point.name = f'{self.config.scenario}-{iteration}'
         return point
@@ -335,6 +378,9 @@ class MooSequencer:
         log_queue: Queue[Any] = WORKER_CONTEXT.Queue(50)
         solver_logs = self.config.output_path / 'solver_logs'
         solver_logs.mkdir(exist_ok=True)
+        result_extractor = MooResultExtractor(
+            ResultPoller(self.config, check_balance=True), self.labels
+        )
         workers: list[BaseProcess] = []
         pending = list(caps.items())
         stopped = 0
@@ -351,9 +397,7 @@ class MooSequencer:
                     solver_name=self.config.solver_name,
                     solver_options=self.worker_solver_options,
                     solver_log_path=solver_logs,
-                    result_extractor=MooResultExtractor(
-                        self.writer.result_poller(check_balance=True), tuple(self.labels)
-                    ),
+                    result_extractor=result_extractor,
                 )
                 worker.start()
                 workers.append(worker)
@@ -411,6 +455,7 @@ class MooSequencer:
         return found
 
     def objective_values(self, result: MooResult) -> tuple[float, float]:
+        """The values of f1 and f2 of a solution"""
         values = dict(result.values)
         return values[self.f1], values[self.f2]
 
@@ -467,7 +512,7 @@ class MooSequencer:
             cap,
             ', '.join(f'{name}: {val:0.6g}' for name, val in values),
         )
-        if self._keep_duals and not result.results.duals:
+        if self.keep_duals and not result.results.duals:
             logger.warning('The solver returned no duals for MOO solution %d.', iteration)
         self.writer.write_polled_results(result.results, iteration=iteration)
         self.writer._insert_objective_results(values, iteration=iteration)
